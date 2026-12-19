@@ -14,9 +14,11 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildFeatures { compose = true }
+    packaging { jniLibs { useLegacyPackaging = true } }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -37,7 +39,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // Check JitPack for the latest tag
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
+    implementation("io.github.junkfood02.youtubedl-android:library:0.17.4")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 }

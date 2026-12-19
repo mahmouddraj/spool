@@ -14,7 +14,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
 
 enum class Status { Pending, Downloading, Done, Failed }
 
@@ -82,22 +81,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun download(track: TrackInfo, root: DocumentFile) {
-        val stream = AudioSource.find(track)
         val name = "${track.artist} - ${track.title}".replace(Regex("""[\\/:*?"<>|]"""), "_")
         if (root.findFile("$name.m4a") != null) return // already downloaded
 
-        val req = Request.Builder().url(stream.content).build()
-        httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
-            val file = root.createFile("audio/mp4", "$name.m4a") ?: error("Couldn't create file")
+        val ctx = getApplication<Application>()
+        val tmp = AudioSource.fetch(ctx, track)
+        try {
+            val ext = tmp.extension
+            val mime = when (ext) {
+                "m4a" -> "audio/mp4"
+                "webm" -> "audio/webm"
+                "opus" -> "audio/ogg"
+                else -> "application/octet-stream"
+            }
+            val file = root.createFile(mime, "$name.$ext") ?: error("Couldn't create file")
             try {
-                getApplication<Application>().contentResolver.openOutputStream(file.uri)!!.use { out ->
-                    resp.body!!.byteStream().copyTo(out)
+                ctx.contentResolver.openOutputStream(file.uri)!!.use { out ->
+                    tmp.inputStream().use { it.copyTo(out) }
                 }
             } catch (e: Exception) {
                 file.delete() // don't leave partial files behind
                 throw e
             }
+        } finally {
+            tmp.parentFile?.deleteRecursively()
         }
     }
 }

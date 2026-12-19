@@ -1,67 +1,42 @@
 package com.example.playlistgrab
 
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import android.content.Context
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import okhttp3.OkHttpClient
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.downloader.Downloader
-import org.schabi.newpipe.extractor.downloader.Request
-import org.schabi.newpipe.extractor.downloader.Response
-import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
-import org.schabi.newpipe.extractor.search.SearchInfo
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
-import org.schabi.newpipe.extractor.stream.AudioStream
-import org.schabi.newpipe.extractor.stream.StreamInfo
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import org.schabi.newpipe.extractor.MediaFormat
+import java.io.File
 
 val httpClient: OkHttpClient by lazy { OkHttpClient() }
 
-/** NewPipe Extractor needs an HTTP backend; this one uses OkHttp. */
-private class NpDownloader(private val client: OkHttpClient) : Downloader() {
-    override fun execute(request: Request): Response {
-        val method = request.httpMethod()
-        val data = request.dataToSend()
-        val body = when {
-            data != null -> data.toRequestBody(null)
-            method == "POST" || method == "PUT" -> ByteArray(0).toRequestBody("text/plain".toMediaTypeOrNull())
-            else -> null
-        }
-        val b = okhttp3.Request.Builder().url(request.url()).method(method, body)
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0")
-        request.headers().forEach { (k, values) ->
-            b.removeHeader(k)
-            values.forEach { b.addHeader(k, it) }
-        }
-        client.newCall(b.build()).execute().use { r ->
-            if (r.code == 429) throw ReCaptchaException("Rate limited", request.url())
-            return Response(
-                r.code, r.message, r.headers.toMultimap(),
-                r.body?.string(), r.request.url.toString()
-            )
+/**
+ * Finds a song on YouTube and downloads its audio with yt-dlp
+ * (bundled via youtubedl-android) into a temp file.
+ */
+object AudioSource {
+    private var ready = false
+
+    @Synchronized
+    fun init(ctx: Context) {
+        if (ready) return
+        YoutubeDL.getInstance().init(ctx)
+        ready = true
+        // Pull the newest yt-dlp so YouTube changes don't break us
+        try {
+            YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
+        } catch (_: Exception) {
         }
     }
-}
 
-object AudioSource {
-    private val init by lazy { NewPipe.init(NpDownloader(httpClient)) }
-
-    /** Finds the best-matching song on YouTube Music and returns its best M4A audio stream. */
-    fun find(track: TrackInfo): AudioStream {
-        init
-        val yt = ServiceList.YouTube
-        val query = yt.searchQHFactory.fromQuery(
-            "${track.title} ${track.artist}",
-            listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
-            ""
-        )
-        val hit = SearchInfo.getInfo(yt, query).relatedItems
-            .filterIsInstance<StreamInfoItem>().firstOrNull()
-            ?: error("No match found")
-        return StreamInfo.getInfo(hit.url).audioStreams
-            .filter { it.format == MediaFormat.M4A && it.isUrl }
-            .maxByOrNull { it.averageBitrate }
-            ?: error("No audio stream available")
+    /** Returns the downloaded temp file; caller deletes its parent folder when done. */
+    fun fetch(ctx: Context, track: TrackInfo): File {
+        init(ctx)
+        val dir = File(ctx.cacheDir, "dl/${System.nanoTime()}").apply { mkdirs() }
+        val req = YoutubeDLRequest("ytsearch1:${track.artist} ${track.title}")
+        req.addOption("-f", "bestaudio[ext=m4a]/bestaudio")
+        req.addOption("--no-playlist")
+        req.addOption("-o", "${dir.absolutePath}/audio.%(ext)s")
+        YoutubeDL.getInstance().execute(req)
+        return dir.listFiles()?.firstOrNull { !it.name.endsWith(".part") }
+            ?: error("No audio downloaded")
     }
 }

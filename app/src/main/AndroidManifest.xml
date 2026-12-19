@@ -5,6 +5,7 @@
 
     <application
         android:allowBackup="true"
+        android:extractNativeLibs="true"
         android:label="PlaylistGrab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
