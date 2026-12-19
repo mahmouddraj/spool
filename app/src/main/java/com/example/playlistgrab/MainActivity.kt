@@ -46,7 +46,7 @@ private fun Screen(vm: MainViewModel) {
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
-            vm.setFolder(uri)
+            vm.chooseFolder(uri)
         }
     }
 

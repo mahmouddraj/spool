@@ -39,7 +39,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var job: Job? = null
 
-    fun setFolder(uri: Uri) {
+    fun chooseFolder(uri: Uri) {
         folder = uri
         prefs.edit().putString("folder", uri.toString()).apply()
     }
