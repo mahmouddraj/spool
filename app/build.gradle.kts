@@ -38,6 +38,6 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Check JitPack for the latest tag
-    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.24.6")
+    implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.26.5")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 }
