@@ -16,13 +16,16 @@ object SpotifyScraper {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
 
-    fun extractPlaylistId(text: String): String? =
-        Regex("playlist/([A-Za-z0-9]+)").find(text)?.groupValues?.get(1)
+    /** Returns (type, id) for a playlist, album or track link, or null. */
+    fun parseLink(text: String): Pair<String, String>? =
+        Regex("(playlist|album|track)/([A-Za-z0-9]+)").find(text)
+            ?.let { it.groupValues[1] to it.groupValues[2] }
 
     fun fetch(client: OkHttpClient, linkOrText: String): PlaylistInfo {
-        val id = extractPlaylistId(linkOrText) ?: error("That doesn't look like a Spotify playlist link")
+        val (type, id) = parseLink(linkOrText)
+            ?: error("That doesn't look like a Spotify playlist, album or track link")
         val req = Request.Builder()
-            .url("https://open.spotify.com/embed/playlist/$id")
+            .url("https://open.spotify.com/embed/$type/$id")
             .header("User-Agent", UA)
             .build()
         val html = client.newCall(req).execute().use {
@@ -39,11 +42,19 @@ object SpotifyScraper {
             .getJSONObject("state").getJSONObject("data")
             .getJSONObject("entity")
 
-        val list = entity.getJSONArray("trackList")
-        val tracks = (0 until list.length()).map {
-            val t = list.getJSONObject(it)
-            TrackInfo(title = t.getString("title"), artist = t.optString("subtitle"))
+        val name = entity.optString("name", entity.optString("title", "Download"))
+        val list = entity.optJSONArray("trackList")
+        val tracks = if (list != null) {
+            (0 until list.length()).map {
+                val t = list.getJSONObject(it)
+                TrackInfo(title = t.getString("title"), artist = t.optString("subtitle"))
+            }
+        } else {
+            // Single track: artist may be in "artists" or "subtitle"
+            val artist = entity.optJSONArray("artists")?.optJSONObject(0)?.optString("name")
+                ?: entity.optString("subtitle")
+            listOf(TrackInfo(title = name, artist = artist))
         }
-        return PlaylistInfo(entity.optString("name", "Playlist"), tracks)
+        return PlaylistInfo(name, tracks)
     }
 }
