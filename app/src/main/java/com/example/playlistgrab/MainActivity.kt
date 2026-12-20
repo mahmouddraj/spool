@@ -18,10 +18,16 @@ import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleShare(intent)
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         setContent { MaterialTheme { Screen(vm) } }
     }
 
