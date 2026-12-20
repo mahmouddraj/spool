@@ -60,7 +60,7 @@ private fun Screen(vm: MainViewModel) {
             OutlinedTextField(
                 value = vm.link,
                 onValueChange = { vm.link = it },
-                label = { Text("Spotify playlist, album or track link") },
+                label = { Text("Spotify or YouTube link") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

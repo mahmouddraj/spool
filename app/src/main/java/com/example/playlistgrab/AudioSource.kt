@@ -27,14 +27,22 @@ object AudioSource {
         }
     }
 
-    /** Returns the downloaded temp file; caller deletes its parent folder when done. */
-    fun fetch(ctx: Context, track: TrackInfo): File {
+    /** Searches YouTube for a Spotify track. Caller deletes the file's parent folder when done. */
+    fun fetch(ctx: Context, track: TrackInfo): File =
+        run(ctx, "ytsearch1:${track.artist} ${track.title}", "audio.%(ext)s")
+
+    /** Downloads the audio of a YouTube link, named after the video title. */
+    fun fetchUrl(ctx: Context, url: String): File =
+        run(ctx, url, "%(title).150s.%(ext)s")
+
+    private fun run(ctx: Context, target: String, template: String): File {
         init(ctx)
         val dir = File(ctx.cacheDir, "dl/${System.nanoTime()}").apply { mkdirs() }
-        val req = YoutubeDLRequest("ytsearch1:${track.artist} ${track.title}")
+        val req = YoutubeDLRequest(target)
         req.addOption("-f", "bestaudio[ext=m4a]/bestaudio")
         req.addOption("--no-playlist")
-        req.addOption("-o", "${dir.absolutePath}/audio.%(ext)s")
+        req.addOption("--windows-filenames")
+        req.addOption("-o", "${dir.absolutePath}/$template")
         YoutubeDL.getInstance().execute(req)
         return dir.listFiles()?.firstOrNull { !it.name.endsWith(".part") }
             ?: error("No audio downloaded")

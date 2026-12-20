@@ -14,10 +14,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class Status { Pending, Downloading, Done, Failed }
 
-class TrackRow(val track: TrackInfo) {
+class TrackRow(track: TrackInfo) {
+    var track by mutableStateOf(track)
     var status by mutableStateOf(Status.Pending)
     var error by mutableStateOf<String?>(null)
 }
@@ -52,15 +54,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         job = viewModelScope.launch {
             running = true
             try {
-                val playlist = withContext(Dispatchers.IO) { SpotifyScraper.fetch(httpClient, link) }
-                playlistName = playlist.name
-                rows.clear()
-                rows.addAll(playlist.tracks.map(::TrackRow))
+                val ytUrl = youtubeUrl(link)
+                if (ytUrl != null) {
+                    playlistName = "YouTube"
+                    rows.clear()
+                    rows.add(TrackRow(TrackInfo("YouTube video", "")))
+                } else {
+                    val playlist = withContext(Dispatchers.IO) { SpotifyScraper.fetch(httpClient, link) }
+                    playlistName = playlist.name
+                    rows.clear()
+                    rows.addAll(playlist.tracks.map(::TrackRow))
+                }
                 rows.forEach { row ->
                     ensureActive()
                     row.status = Status.Downloading
                     try {
-                        withContext(Dispatchers.IO) { download(row.track, root) }
+                        withContext(Dispatchers.IO) {
+                            if (ytUrl != null) downloadUrl(row, ytUrl, root) else download(row.track, root)
+                        }
                         row.status = Status.Done
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         row.status = Status.Pending
@@ -80,12 +91,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun download(track: TrackInfo, root: DocumentFile) {
-        val name = "${track.artist} - ${track.title}".replace(Regex("""[\\/:*?"<>|]"""), "_")
-        if (root.findFile("$name.m4a") != null) return // already downloaded
+    private fun youtubeUrl(text: String): String? =
+        Regex("""https?://\S+""").find(text)?.value?.takeIf {
+            Regex("""(youtube\.com|youtu\.be)""").containsMatchIn(it)
+        }
 
+    private fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|]"""), "_")
+
+    private fun download(track: TrackInfo, root: DocumentFile) {
+        val name = safeName("${track.artist} - ${track.title}")
+        if (root.findFile("$name.m4a") != null) return // already downloaded
+        save(AudioSource.fetch(getApplication(), track), name, root)
+    }
+
+    private fun downloadUrl(row: TrackRow, url: String, root: DocumentFile) {
+        val tmp = AudioSource.fetchUrl(getApplication(), url)
+        val title = tmp.nameWithoutExtension
+        row.track = TrackInfo(title, "YouTube")
+        save(tmp, safeName(title), root)
+    }
+
+    private fun save(tmp: File, name: String, root: DocumentFile) {
         val ctx = getApplication<Application>()
-        val tmp = AudioSource.fetch(ctx, track)
         try {
             val ext = tmp.extension
             val mime = when (ext) {
