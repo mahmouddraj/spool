@@ -34,7 +34,7 @@ class YotoFile(title: String, val uri: Uri) {
 }
 
 class YotoPlaylist(val cardId: String, val title: String, val coverUrl: String?, val updatedAt: String)
-class YotoTrackRow(val title: String, val iconUrl: String?, val seconds: Int)
+class YotoTrackRow(val key: String, val title: String, val iconUrl: String?, val seconds: Int)
 
 /** The user's existing MYO playlists, as listed by Yoto. */
 object YotoLibrary {
@@ -245,6 +245,7 @@ object Yoto {
             }
             val icon = c.optJSONObject("display")?.optString("icon16x16") ?: trackIcon
             YotoTrackRow(
+                key = c.optString("key"),
                 title = c.optString("title").ifBlank { "Track ${i + 1}" },
                 iconUrl = icon?.takeIf { it.startsWith("http") },
                 seconds = seconds.toInt()
@@ -372,6 +373,59 @@ object Yoto {
 
         onStatus("Saving playlist…", 1f)
         // Send back only the fields Yoto accepts when updating
+        val body = JSONObject()
+        for (k in listOf("cardId", "title", "deleted", "createdAt", "updatedAt", "content", "metadata")) {
+            if (card.has(k)) body.put(k, card.get(k))
+        }
+        postContent(ctx, body)
+    }
+
+    /** Removes one chapter (track) from a playlist, then renumbers the numeric labels. */
+    fun removeChapter(ctx: Context, cardId: String, chapterKey: String) {
+        // Fetch fresh so we never overwrite changes made elsewhere
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).getJSONObject("card")
+        val content = card.getJSONObject("content")
+        val chapters = content.getJSONArray("chapters")
+        if (chapters.length() <= 1) error("A playlist needs at least one track")
+
+        val kept = JSONArray()
+        var found = false
+        for (i in 0 until chapters.length()) {
+            val c = chapters.getJSONObject(i)
+            if (!found && c.optString("key") == chapterKey) found = true else kept.put(c)
+        }
+        if (!found) error("That track is no longer in the playlist. Refresh and try again.")
+
+        var duration = 0.0
+        var size = 0L
+        var complete = true
+        for (i in 0 until kept.length()) {
+            val c = kept.getJSONObject(i)
+            val numeric = Regex("\\d+")
+            if (c.optString("overlayLabel").matches(numeric)) c.put("overlayLabel", "${i + 1}")
+            val tracks = c.optJSONArray("tracks") ?: continue
+            for (j in 0 until tracks.length()) {
+                val t = tracks.getJSONObject(j)
+                if (tracks.length() == 1 && t.optString("overlayLabel").matches(numeric)) {
+                    t.put("overlayLabel", "${i + 1}")
+                }
+                if (t.has("duration") && t.has("fileSize")) {
+                    duration += t.optDouble("duration", 0.0)
+                    size += t.optLong("fileSize", 0)
+                } else {
+                    complete = false
+                }
+            }
+        }
+        content.put("chapters", kept)
+        if (complete) {
+            card.optJSONObject("metadata")?.optJSONObject("media")?.let {
+                it.put("duration", duration)
+                it.put("fileSize", size)
+                it.put("readableFileSize", Math.round(size / 1048576.0 * 10) / 10.0)
+            }
+        }
+
         val body = JSONObject()
         for (k in listOf("cardId", "title", "deleted", "createdAt", "updatedAt", "content", "metadata")) {
             if (card.has(k)) body.put(k, card.get(k))

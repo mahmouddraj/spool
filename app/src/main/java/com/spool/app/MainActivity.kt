@@ -672,7 +672,11 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onDismiss: () -> 
     val ctx = LocalContext.current
     var tracks by remember { mutableStateOf<List<YotoTrackRow>?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(p.cardId) {
+    var version by remember { mutableStateOf(0) }
+    var confirm by remember { mutableStateOf<YotoTrackRow?>(null) }
+    var working by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(p.cardId, version) {
         withContext(Dispatchers.IO) {
             try {
                 tracks = Yoto.playlistTracks(ctx, p.cardId)
@@ -680,6 +684,37 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onDismiss: () -> 
                 err = e.message
             }
         }
+    }
+    confirm?.let { t ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Remove this track?") },
+            text = {
+                Text(
+                    "\"${t.title}\" will be removed from \"${p.title}\". " +
+                        "Spool can't undo this, but you can add the audio again later."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    working = true
+                    err = null
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            Yoto.removeChapter(ctx, p.cardId, t.key)
+                            tracks = null
+                            version++
+                        } catch (e: Exception) {
+                            err = e.message
+                        } finally {
+                            working = false
+                        }
+                    }
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } }
+        )
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -704,6 +739,7 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onDismiss: () -> 
                                     "%d:%02d".format(t.seconds / 60, t.seconds % 60),
                                     style = MaterialTheme.typography.bodySmall
                                 )
+                                TextButton(onClick = { confirm = t }, enabled = !working) { Text("✕") }
                             }
                         }
                     }
