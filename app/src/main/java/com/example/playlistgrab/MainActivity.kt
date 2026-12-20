@@ -10,11 +10,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -257,10 +270,18 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
     }
 }
 
+private fun readBytes(ctx: Context, uri: Uri): ByteArray =
+    ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+
 @Composable
 private fun YotoTab(vm: MainViewModel) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val y = YotoState
+    var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
+    var showAlbums by remember { mutableStateOf(false) }
+    var coverNote by remember { mutableStateOf<String?>(null) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { u ->
             try {
@@ -270,86 +291,296 @@ private fun YotoTab(vm: MainViewModel) {
             y.files.add(YotoFile(displayName(ctx, u).substringBeforeLast('.'), u))
         }
     }
-
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!vm.yotoLoggedIn) {
-            OutlinedTextField(
-                value = vm.yotoClientId,
-                onValueChange = { vm.yotoClientId = it },
-                label = { Text("Yoto client ID") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
-            Text(
-                "Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.",
-                style = MaterialTheme.typography.bodySmall
-            )
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Logged in to Yoto", Modifier.weight(1f))
-                TextButton(onClick = vm::yotoLogout) { Text("Log out") }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch(Dispatchers.IO) {
+            try {
+                y.setCover(readBytes(ctx, uri), ctx.contentResolver.getType(uri) ?: "image/jpeg")
+                coverNote = null
+            } catch (e: Exception) {
+                coverNote = e.message
             }
         }
-        vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
 
-        if (vm.yotoLoggedIn) {
-            OutlinedTextField(
-                value = y.title, onValueChange = { y.title = it },
-                label = { Text("Playlist title") }, singleLine = true,
-                enabled = !y.busy, modifier = Modifier.fillMaxWidth()
-            )
-            OutlinedButton(
-                onClick = { picker.launch(arrayOf("audio/*")) },
-                enabled = !y.busy, modifier = Modifier.fillMaxWidth()
-            ) { Text("Add audio files") }
-            OutlinedButton(
-                onClick = {
-                    if (y.title.isBlank()) y.title = DownloadState.playlistName
-                    y.files.addAll(DownloadState.saved.map { YotoFile(it.title, it.uri) })
-                },
-                enabled = !y.busy && DownloadState.saved.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Add last downloads (${DownloadState.saved.size})") }
-            OutlinedButton(
-                onClick = {
-                    if (y.title.isBlank()) y.title = SplitState.fileName.substringBeforeLast('.')
-                    y.files.addAll(SplitState.saved.map { YotoFile(it.title, it.uri) })
-                },
-                enabled = !y.busy && SplitState.saved.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Add last split tracks (${SplitState.saved.size})") }
-
-            if (y.busy) {
-                Text(y.status)
-                LinearProgressIndicator(progress = { y.progress }, modifier = Modifier.fillMaxWidth())
-                Button(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
-            } else {
-                Button(
-                    onClick = { YotoService.upload(ctx) },
-                    enabled = y.files.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Upload ${y.files.size} tracks to Yoto") }
+    // Load Yoto's icon library once logged in, and give new tracks a matching icon
+    LaunchedEffect(vm.yotoLoggedIn) {
+        if (vm.yotoLoggedIn && YotoIcons.icons.isEmpty()) {
+            withContext(Dispatchers.IO) {
+                try { YotoIcons.load(ctx) } catch (e: Exception) { coverNote = e.message }
             }
+        }
+    }
+    LaunchedEffect(YotoIcons.icons.size, y.files.size) { YotoIcons.autoAssign(y.files) }
 
-            y.message?.let {
-                Text(
-                    it,
-                    color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                )
+    iconTarget?.let { IconPickerDialog(it) { iconTarget = null } }
+    if (showAlbums) AlbumDialog(y.title) { showAlbums = false }
+
+    fun autoCoverFrom(files: List<YotoFile>) {
+        if (y.coverBytes == null && files.isNotEmpty()) scope.launch(Dispatchers.IO) {
+            ImageCache.embeddedArt(ctx, files.first().uri)?.let { runCatching { y.setCover(it, "image/jpeg") } }
+        }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!vm.yotoLoggedIn) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = vm.yotoClientId,
+                        onValueChange = { vm.yotoClientId = it },
+                        label = { Text("Yoto client ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
+                    Text(
+                        "Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
             }
-
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items(y.files.toList()) { f ->
+        } else {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = f.title, onValueChange = { f.title = it },
-                            singleLine = true, enabled = !y.busy, modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = { y.files.remove(f) }, enabled = !y.busy) { Text("✕") }
+                        Text("Logged in to Yoto", Modifier.weight(1f))
+                        TextButton(onClick = vm::yotoLogout) { Text("Log out") }
                     }
+                    vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    OutlinedTextField(
+                        value = y.title, onValueChange = { y.title = it },
+                        label = { Text("Playlist title") }, singleLine = true,
+                        enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { picker.launch(arrayOf("audio/*")) },
+                        enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add audio files") }
+                    OutlinedButton(
+                        onClick = {
+                            if (y.title.isBlank()) y.title = DownloadState.playlistName
+                            val add = DownloadState.saved.map { YotoFile(it.title, it.uri) }
+                            y.files.addAll(add)
+                            autoCoverFrom(add)
+                        },
+                        enabled = !y.busy && DownloadState.saved.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add last downloads (${DownloadState.saved.size})") }
+                    OutlinedButton(
+                        onClick = {
+                            if (y.title.isBlank()) y.title = SplitState.fileName.substringBeforeLast('.')
+                            val add = SplitState.saved.map { YotoFile(it.title, it.uri) }
+                            y.files.addAll(add)
+                            autoCoverFrom(add)
+                        },
+                        enabled = !y.busy && SplitState.saved.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Add last split tracks (${SplitState.saved.size})") }
+                }
+            }
+
+            // ---- cover art ----
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Cover art", style = MaterialTheme.typography.titleSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val preview = y.coverPreview
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview, contentDescription = "Cover",
+                                modifier = Modifier.size(96.dp), contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Box(Modifier.size(96.dp)) { Text("No cover", Modifier.align(Alignment.Center)) }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(
+                                onClick = { coverPicker.launch(arrayOf("image/*")) },
+                                enabled = !y.busy
+                            ) { Text("Choose image") }
+                            OutlinedButton(
+                                onClick = { showAlbums = true },
+                                enabled = !y.busy
+                            ) { Text("Search album art") }
+                            Row {
+                                TextButton(
+                                    onClick = { autoCoverFrom(y.files.toList()) },
+                                    enabled = !y.busy && y.files.isNotEmpty()
+                                ) { Text("From track") }
+                                TextButton(
+                                    onClick = { y.clearCover() },
+                                    enabled = !y.busy && y.coverPreview != null
+                                ) { Text("Clear") }
+                            }
+                        }
+                    }
+                    coverNote?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+
+            // ---- upload ----
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (y.busy) {
+                        Text(y.status)
+                        LinearProgressIndicator(progress = { y.progress }, modifier = Modifier.fillMaxWidth())
+                        Button(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                    } else {
+                        Button(
+                            onClick = { YotoService.upload(ctx) },
+                            enabled = y.files.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Upload ${y.files.size} tracks to Yoto") }
+                    }
+                    y.message?.let {
+                        Text(
+                            it,
+                            color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (y.files.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Tap an icon to change it", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(
+                                onClick = { YotoIcons.autoAssign(y.files, overwrite = true) },
+                                enabled = !y.busy && YotoIcons.icons.isNotEmpty()
+                            ) { Text("Re-match icons") }
+                        }
+                    }
+                }
+            }
+
+            items(y.files.toList()) { f ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).clickable(enabled = !y.busy) { iconTarget = f }) {
+                        RemoteImage(f.iconUrl, 40.dp, crisp = true)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = f.title, onValueChange = { f.title = it },
+                        singleLine = true, enabled = !y.busy, modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { y.files.remove(f) }, enabled = !y.busy) { Text("✕") }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun IconPickerDialog(file: YotoFile, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf(file.title) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch(Dispatchers.IO) {
+            try {
+                val (id, url) = Yoto.uploadIcon(
+                    ctx, readBytes(ctx, uri), ctx.contentResolver.getType(uri) ?: "image/png",
+                    displayName(ctx, uri).substringBeforeLast('.')
+                )
+                file.iconId = id
+                file.iconUrl = url
+                withContext(Dispatchers.Main) { onDismiss() }
+            } catch (e: Exception) {
+                note = e.message
+            }
+        }
+    }
+    val results = remember(query, YotoIcons.icons) { YotoIcons.search(query) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Pick an icon") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    label = { Text("Search icons") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = { upload.launch(arrayOf("image/*")) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Use my own image") }
+                note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                LazyVerticalGrid(GridCells.Fixed(4), Modifier.height(320.dp)) {
+                    gridItems(results) { ic ->
+                        Column(
+                            Modifier.clickable {
+                                file.iconId = ic.mediaId
+                                file.iconUrl = ic.url
+                                onDismiss()
+                            }.padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            RemoteImage(ic.url, 48.dp, crisp = true)
+                            Text(ic.title, style = MaterialTheme.typography.labelSmall, maxLines = 1, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun AlbumDialog(initial: String, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf(initial) }
+    var results by remember { mutableStateOf<List<AlbumArt>>(emptyList()) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    fun search() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                results = ImageCache.searchAlbums(query)
+                note = if (results.isEmpty()) "No albums found" else null
+            } catch (e: Exception) {
+                note = e.message
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Search album art") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it },
+                    label = { Text("Album or artist") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = { search() }, enabled = query.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                    Text("Search")
+                }
+                note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                LazyVerticalGrid(GridCells.Fixed(3), Modifier.height(320.dp)) {
+                    gridItems(results) { a ->
+                        Column(
+                            Modifier.clickable {
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        YotoState.setCover(ImageCache.bytes(a.largeUrl), "image/jpeg")
+                                        withContext(Dispatchers.Main) { onDismiss() }
+                                    } catch (e: Exception) {
+                                        note = e.message
+                                    }
+                                }
+                            }.padding(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            RemoteImage(a.thumbUrl, 80.dp)
+                            Text(a.label, style = MaterialTheme.typography.labelSmall, maxLines = 2, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+    )
 }

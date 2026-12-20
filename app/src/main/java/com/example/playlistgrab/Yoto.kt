@@ -2,12 +2,15 @@ package com.example.playlistgrab
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.CancellationException
 import okhttp3.FormBody
@@ -26,6 +29,8 @@ import java.util.concurrent.TimeUnit
 
 class YotoFile(title: String, val uri: Uri) {
     var title by mutableStateOf(title)
+    var iconId by mutableStateOf<String?>(null)  // Yoto media id of the 16x16 icon
+    var iconUrl by mutableStateOf<String?>(null) // for the preview
 }
 
 /** State shared between YotoService (writes) and the UI (reads). */
@@ -37,6 +42,23 @@ object YotoState {
     var progress by mutableStateOf(0f)
     var message by mutableStateOf<String?>(null)
     var success by mutableStateOf(false)
+
+    var coverBytes: ByteArray? = null
+    var coverMime = "image/jpeg"
+    var coverPreview by mutableStateOf<ImageBitmap?>(null)
+
+    fun setCover(bytes: ByteArray, mime: String) {
+        val opts = BitmapFactory.Options().apply { inSampleSize = if (bytes.size > 1_500_000) 4 else 1 }
+        val bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: error("Couldn't read that image")
+        coverBytes = bytes
+        coverMime = mime
+        coverPreview = bm.asImageBitmap()
+    }
+
+    fun clearCover() {
+        coverBytes = null
+        coverPreview = null
+    }
 }
 
 private class UriBody(
@@ -179,11 +201,45 @@ object Yoto {
         error("Yoto took too long to process the audio")
     }
 
+    fun publicIcons(ctx: Context): String {
+        val req = Request.Builder().url("$API/media/displayIcons/user/yoto")
+            .header("Authorization", "Bearer ${accessToken(ctx)}")
+            .header("Accept", "application/json").build()
+        httpClient.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) error("Couldn't load Yoto icons (${r.code}): ${text.take(200)}")
+            return text
+        }
+    }
+
+    /** Uploads a custom image as a track icon; Yoto resizes it to 16x16. Returns (mediaId, url). */
+    fun uploadIcon(ctx: Context, bytes: ByteArray, mime: String, name: String): Pair<String, String> {
+        val url = "$API/media/displayIcons/user/me/upload?autoConvert=true&filename=${Uri.encode(name)}"
+        val icon = send(
+            ctx, Request.Builder().url(url).post(bytes.toRequestBody(mime.toMediaTypeOrNull()))
+        ).getJSONObject("displayIcon")
+        return icon.getString("mediaId") to icon.optString("url")
+    }
+
+    /** Uploads cover art; Yoto resizes it to cover dimensions. Returns the media URL. */
+    fun uploadCover(ctx: Context, bytes: ByteArray, mime: String): String {
+        val url = "$API/media/coverImage/user/me/upload?autoconvert=true&coverType=default"
+        return send(
+            ctx, Request.Builder().url(url).post(bytes.toRequestBody(mime.toMediaTypeOrNull()))
+        ).getJSONObject("coverImage").getString("mediaUrl")
+    }
+
     /** Uploads each file as its own track and creates the playlist. Returns Yoto's card id if given. */
     fun uploadPlaylist(
         ctx: Context, title: String, files: List<YotoFile>,
+        cover: ByteArray?, coverMime: String,
         cancelled: () -> Boolean, onStatus: (String, Float) -> Unit
     ): String? {
+        var coverUrl: String? = null
+        if (cover != null) {
+            onStatus("Uploading cover art…", 0f)
+            coverUrl = uploadCover(ctx, cover, coverMime)
+        }
         val chapters = JSONArray()
         var totalDuration = 0.0
         var totalSize = 0L
@@ -198,28 +254,31 @@ object Yoto {
                 .put("type", "audio")
                 .put("overlayLabel", "${i + 1}")
             for (k in listOf("duration", "fileSize", "channels", "format")) info.opt(k)?.let { track.put(k, it) }
-            chapters.put(
-                JSONObject()
-                    .put("key", "%02d".format(i + 1))
-                    .put("title", f.title)
-                    .put("overlayLabel", "${i + 1}")
-                    .put("tracks", JSONArray().put(track))
-            )
+            val chapter = JSONObject()
+                .put("key", "%02d".format(i + 1))
+                .put("title", f.title)
+                .put("overlayLabel", "${i + 1}")
+            f.iconId?.let {
+                val display = JSONObject().put("icon16x16", "yoto:#$it")
+                track.put("display", display)
+                chapter.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
+            }
+            chapters.put(chapter.put("tracks", JSONArray().put(track)))
             totalDuration += info.optDouble("duration", 0.0)
             totalSize += info.optLong("fileSize", 0)
         }
         onStatus("Creating playlist…", 1f)
+        val metadata = JSONObject().put(
+            "media", JSONObject()
+                .put("duration", totalDuration)
+                .put("fileSize", totalSize)
+                .put("readableFileSize", Math.round(totalSize / 1048576.0 * 10) / 10.0)
+        )
+        coverUrl?.let { metadata.put("cover", JSONObject().put("imageL", it)) }
         val content = JSONObject()
             .put("title", title)
             .put("content", JSONObject().put("chapters", chapters))
-            .put(
-                "metadata", JSONObject().put(
-                    "media", JSONObject()
-                        .put("duration", totalDuration)
-                        .put("fileSize", totalSize)
-                        .put("readableFileSize", Math.round(totalSize / 1048576.0 * 10) / 10.0)
-                )
-            )
+            .put("metadata", metadata)
         val resp = send(
             ctx,
             Request.Builder().url("$API/content")

@@ -88,12 +88,15 @@ class YotoService : Service() {
             val title = y.title.trim().ifEmpty { "My playlist" }
             val files = y.files.toList()
             if (files.isEmpty()) error("Add some audio first")
-            Yoto.uploadPlaylist(applicationContext, title, files, { !self.isActive }) { text, p ->
+            Yoto.uploadPlaylist(
+                applicationContext, title, files, y.coverBytes, y.coverMime, { !self.isActive }
+            ) { text, p ->
                 y.status = text
                 y.progress = p
                 tick(text)
             }
             y.files.clear()
+            y.clearCover()
             y.success = true
             y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +
                 "and tap Link to a MYO card."
