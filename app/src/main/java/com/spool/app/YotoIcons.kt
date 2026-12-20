@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.content.Context
 import android.graphics.BitmapFactory

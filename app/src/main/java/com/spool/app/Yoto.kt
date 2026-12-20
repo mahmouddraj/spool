@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.content.Context
 import android.content.Intent
@@ -75,7 +75,7 @@ private class UriBody(
 object Yoto {
     private const val AUTH = "https://login.yotoplay.com"
     private const val API = "https://api.yotoplay.com"
-    const val REDIRECT = "playlistgrab://callback"
+    const val REDIRECT = "spool://callback"
     private const val SCOPE = "user:content:manage offline_access"
 
     private val longClient: OkHttpClient by lazy {

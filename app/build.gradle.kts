@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.playlistgrab"
+    namespace = "com.spool.app"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.playlistgrab"
+        applicationId = "com.spool.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

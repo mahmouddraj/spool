@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io")
     }
 }
-rootProject.name = "PlaylistGrab"
+rootProject.name = "Spool"
 include(":app")

@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.content.Context
 import android.content.Intent
@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.link = it }
         }
         intent?.data?.let {
-            if (it.scheme == "playlistgrab") {
+            if (it.scheme == "spool") {
                 vm.yotoCallback(it)
                 intent.data = null // login codes are single use
             }
@@ -89,7 +89,7 @@ private fun Screen(vm: MainViewModel) {
             Modifier.statusBarsPadding().navigationBarsPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("PlaylistGrab", style = MaterialTheme.typography.headlineSmall)
+            Text("Spool", style = MaterialTheme.typography.headlineSmall)
 
             TabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Downloader") })

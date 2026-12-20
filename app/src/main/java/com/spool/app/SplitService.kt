@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -256,7 +256,7 @@ class SplitService : Service() {
         SplitState.message = null
         SplitState.progress = 0f
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:split")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:split")
             .apply { acquire(6 * 60 * 60 * 1000L) }
     }
 

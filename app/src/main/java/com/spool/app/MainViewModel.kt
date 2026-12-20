@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.app.Application
 import android.content.Intent

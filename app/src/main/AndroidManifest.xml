@@ -10,7 +10,7 @@
     <application
         android:allowBackup="true"
         android:extractNativeLibs="true"
-        android:label="PlaylistGrab"
+        android:label="Spool"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"
@@ -25,7 +25,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="playlistgrab" android:host="callback" />
+                <data android:scheme="spool" android:host="callback" />
             </intent-filter>
             <!-- Receive links shared from the Spotify app -->
             <intent-filter>

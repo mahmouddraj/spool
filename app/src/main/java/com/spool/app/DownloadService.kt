@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -96,7 +96,7 @@ class DownloadService : Service() {
         s.message = null
         s.saved.clear()
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:download")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:download")
             .apply { acquire(6 * 60 * 60 * 1000L) }
         try {
             val root = DocumentFile.fromTreeUri(this, folder) ?: error("Can't open the download folder")
@@ -142,7 +142,7 @@ class DownloadService : Service() {
                 DONE_ID,
                 NotificationCompat.Builder(this, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle(s.playlistName.ifEmpty { "PlaylistGrab" })
+                    .setContentTitle(s.playlistName.ifEmpty { "Spool" })
                     .setContentText(msg)
                     .setAutoCancel(true)
                     .setContentIntent(openApp())
@@ -221,7 +221,7 @@ class DownloadService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(
-                if (total > 0) "${DownloadState.playlistName} ($done/$total)" else "PlaylistGrab"
+                if (total > 0) "${DownloadState.playlistName} ($done/$total)" else "Spool"
             )
             .setContentText(text)
             .setProgress(total, done, total == 0)

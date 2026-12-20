@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -81,7 +81,7 @@ class YotoService : Service() {
         y.success = false
         y.progress = 0f
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:yoto")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:yoto")
             .apply { acquire(6 * 60 * 60 * 1000L) }
         var finalText: String
         try {

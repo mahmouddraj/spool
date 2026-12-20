@@ -1,4 +1,4 @@
-package com.example.playlistgrab
+package com.spool.app
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
