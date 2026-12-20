@@ -211,12 +211,12 @@ object ChapterEngine {
     }
 
     /** Long quiet gaps. Returns where speech resumes after each one. */
-    fun findPauses(rms: FloatArray): List<Pause> {
+    fun findPauses(rms: FloatArray, minPauseMs: Int = MIN_PAUSE_MS, cap: Int = MAX_CANDIDATES): List<Pause> {
         if (rms.isEmpty()) return emptyList()
         val sorted = rms.copyOf().also { it.sort() }
         val floor = sorted[(sorted.size * 0.10).toInt()]
         val threshold = (floor * 3f).coerceIn(0.003f, 0.02f)
-        val minWindows = MIN_PAUSE_MS / WINDOW_MS
+        val minWindows = minPauseMs / WINDOW_MS
         val found = ArrayList<Pause>()
         var run = 0
         for (i in rms.indices) {
@@ -228,7 +228,19 @@ object ChapterEngine {
             }
         }
         // Chapter breaks tend to have the longest pauses; cap the work
-        return found.sortedByDescending { it.lengthMs }.take(MAX_CANDIDATES).sortedBy { it.speechStartUs }
+        return found.sortedByDescending { it.lengthMs }.take(cap).sortedBy { it.speechStartUs }
+    }
+
+    /** Song mode: cut in the middle of each long silence, ignoring tracks shorter than [minTrackUs]. */
+    fun songCuts(pauses: List<Pause>, durationUs: Long, minTrackUs: Long = 20_000_000L): List<Long> {
+        val cuts = arrayListOf(0L)
+        for (p in pauses.sortedBy { it.speechStartUs }) {
+            val mid = p.speechStartUs - p.lengthMs * 500L // silence start + half its length
+            if (mid - cuts.last() < minTrackUs) continue
+            if (durationUs > 0 && durationUs - mid < minTrackUs) continue
+            cuts.add(mid)
+        }
+        return cuts
     }
 
     /** Listens to the first few seconds after each candidate for "chapter three", "part two" etc. */

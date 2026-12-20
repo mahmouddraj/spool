@@ -176,6 +176,27 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         ) { Text(if (s.fileUri == null) "Choose audiobook file" else s.fileName, maxLines = 1) }
 
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !s.songMode, onClick = { s.songMode = false },
+                enabled = !s.busy, label = { Text("Audiobook") }
+            )
+            FilterChip(
+                selected = s.songMode, onClick = { s.songMode = true },
+                enabled = !s.busy, label = { Text("Songs / mix") }
+            )
+        }
+        if (s.songMode) {
+            Text(
+                "Split at silences of ${"%.1f".format(s.minSilenceSec)} s or longer",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Slider(
+                value = s.minSilenceSec, onValueChange = { s.minSilenceSec = it },
+                valueRange = 0.5f..5f, enabled = !s.busy
+            )
+        }
+
         if (s.busy) {
             Text(s.status)
             LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
@@ -185,7 +206,7 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
                 onClick = { s.fileUri?.let { SplitService.analyze(ctx, it) } },
                 enabled = s.fileUri != null,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Find chapters") }
+            ) { Text(if (s.songMode) "Find tracks" else "Find chapters") }
         }
 
         s.message?.let {
@@ -214,7 +235,11 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
             items(s.chapters) { row ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = row.include, onCheckedChange = { row.include = it }, enabled = !s.busy)
-                    Text(row.title, Modifier.weight(1f), maxLines = 1)
+                    OutlinedTextField(
+                        value = row.title, onValueChange = { row.title = it },
+                        singleLine = true, enabled = !s.busy, modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text(timeLabel(row.startUs), style = MaterialTheme.typography.bodySmall)
                 }
             }

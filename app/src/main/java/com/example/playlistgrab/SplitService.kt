@@ -43,7 +43,11 @@ object SplitState {
     var progress by mutableStateOf(0f)
     var message by mutableStateOf<String?>(null)
     var splitDone by mutableStateOf(false)
+    var songMode by mutableStateOf(false)
+    var minSilenceSec by mutableStateOf(1.5f)
     var durationUs = 0L
+    var cachedRms: FloatArray? = null // so re-searching with other settings skips the slow scan
+    var cachedUri: Uri? = null
     val chapters = mutableStateListOf<ChapterRow>()
 }
 
@@ -112,49 +116,65 @@ class SplitService : Service() {
         val s = SplitState
         val self = currentCoroutineContext()[Job]!!
         val cancelled = { !self.isActive }
+        val songs = s.songMode
+        val minMs = (s.minSilenceSec * 1000).toInt()
         begin()
         s.chapters.clear()
         s.splitDone = false
-        var finalText = "Chapter search finished"
+        var finalText = "Search finished"
         try {
-            s.status = "Scanning for pauses…"
-            val (duration, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) {
-                s.progress = it
-                tick("Scanning for pauses… ${(it * 100).toInt()}%")
-            }
-            s.durationUs = duration
-            val pauses = ChapterEngine.findPauses(rms)
-
-            val model = ModelManager.ensure(applicationContext) {
-                s.status = it
-                tick(it, force = true)
-            }
-            val found = try {
-                s.progress = 0f
-                ChapterEngine.detect(
-                    applicationContext, uri, model,
-                    listOf(0L) + pauses.map { it.speechStartUs }, cancelled
-                ) { done, total ->
-                    s.progress = done / total.toFloat()
-                    s.status = "Listening for chapter titles… $done/$total"
-                    tick(s.status)
+            var rms = s.cachedRms
+            if (rms == null || s.cachedUri != uri) {
+                s.status = "Scanning for pauses…"
+                val (duration, scanned) = ChapterEngine.scan(applicationContext, uri, cancelled) {
+                    s.progress = it
+                    tick("Scanning for pauses… ${(it * 100).toInt()}%")
                 }
-            } finally {
-                model.close()
+                s.durationUs = duration
+                s.cachedRms = scanned
+                s.cachedUri = uri
+                rms = scanned
             }
 
             val rows = ArrayList<ChapterRow>()
-            if (found.isNotEmpty() && found.first().startUs > 3_000_000L) rows.add(ChapterRow(0, "Intro"))
-            found.forEachIndexed { i, f ->
-                rows.add(ChapterRow(if (i == 0 && f.startUs <= 3_000_000L) 0 else f.startUs, f.title))
-            }
-            if (rows.isEmpty()) {
-                s.message = "No chapter announcements found. The book may not read them aloud, " +
-                    "or it isn't in English."
+            if (songs) {
+                val cuts = ChapterEngine.songCuts(ChapterEngine.findPauses(rms, minMs, 2000), s.durationUs)
+                cuts.forEachIndexed { i, t -> rows.add(ChapterRow(t, "Track %02d".format(i + 1))) }
+                if (rows.size < 2) {
+                    rows.clear()
+                    s.message = "No silences of ${"%.1f".format(s.minSilenceSec)} s or longer found. " +
+                        "Try a shorter minimum silence."
+                }
             } else {
-                s.chapters.addAll(rows)
+                val pauses = ChapterEngine.findPauses(rms)
+                val model = ModelManager.ensure(applicationContext) {
+                    s.status = it
+                    tick(it, force = true)
+                }
+                val found = try {
+                    s.progress = 0f
+                    ChapterEngine.detect(
+                        applicationContext, uri, model,
+                        listOf(0L) + pauses.map { it.speechStartUs }, cancelled
+                    ) { done, total ->
+                        s.progress = done / total.toFloat()
+                        s.status = "Listening for chapter titles… $done/$total"
+                        tick(s.status)
+                    }
+                } finally {
+                    model.close()
+                }
+                if (found.isNotEmpty() && found.first().startUs > 3_000_000L) rows.add(ChapterRow(0, "Intro"))
+                found.forEachIndexed { i, f ->
+                    rows.add(ChapterRow(if (i == 0 && f.startUs <= 3_000_000L) 0 else f.startUs, f.title))
+                }
+                if (rows.isEmpty()) {
+                    s.message = "No chapter announcements found. The book may not read them aloud, " +
+                        "or it isn't in English. Try Songs / mix mode to split at silences instead."
+                }
             }
-            finalText = if (rows.isEmpty()) "No chapters found" else "Found ${rows.size} chapters. Open the app to review."
+            s.chapters.addAll(rows)
+            finalText = if (rows.isEmpty()) "Nothing found" else "Found ${rows.size} tracks. Open the app to review."
         } catch (e: CancellationException) {
             s.message = "Cancelled"
             finalText = "Cancelled"
@@ -199,7 +219,8 @@ class SplitService : Service() {
                         "ogg" -> "audio/ogg"
                         else -> "audio/mp4"
                     }
-                    val name = "%02d - %s.%s".format(i + 1, safe(row.title), ext)
+                    val name = if (row.title.matches(Regex("Track \\d+"))) "${row.title}.$ext"
+                    else "%02d - %s.%s".format(i + 1, safe(row.title), ext)
                     val file = dir.createFile(mime, name) ?: error("Couldn't create $name")
                     contentResolver.openOutputStream(file.uri)!!.use { out ->
                         tmp.inputStream().use { it.copyTo(out) }
