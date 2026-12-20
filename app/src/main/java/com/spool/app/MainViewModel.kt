@@ -36,15 +36,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** True when a shared link started this download, so we should offer to send it to Yoto afterwards. */
     var offerYoto by mutableStateOf(false)
 
-    /** A link shared into Spool from another app: start downloading straight away. */
+    /** A link shared into Spool from another app: open the Spool tab with it filled in. */
+    var pendingSpool by mutableStateOf(false)
+
     fun shared(text: String) {
         link = text
-        if (folder != null && !DownloadState.running) {
-            start()
-            offerYoto = true
-        } else if (folder == null) {
-            DownloadState.message = "Pick a download folder, then tap Download"
-        }
+        SpoolState.link = text
+        SpoolState.fileUri = null
+        pendingSpool = true
     }
 
     fun chooseFolder(uri: Uri) {

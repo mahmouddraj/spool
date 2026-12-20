@@ -13,7 +13,8 @@ object YotoChecks {
 
     private fun stat(ctx: Context, uri: Uri): Stat = synchronized(cache) {
         cache.getOrPut(uri.toString()) {
-            val bytes = DocumentFile.fromSingleUri(ctx, uri)?.length() ?: 0L
+            val bytes = if (uri.scheme == "file") java.io.File(uri.path!!).length()
+            else DocumentFile.fromSingleUri(ctx, uri)?.length() ?: 0L
             var secs = 0
             val r = MediaMetadataRetriever()
             try {

@@ -209,6 +209,15 @@ object Yoto {
     private fun uploadKey(uri: Uri) =
         "$uri|${YotoState.evenVolume}|${YotoState.trimSilence}|${YotoState.fadeOutSec}"
 
+    private fun mimeByName(name: String): String = when (name.substringAfterLast('.').lowercase()) {
+        "m4a", "m4b", "mp4", "aac" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "webm" -> "audio/webm"
+        "flac" -> "audio/flac"
+        "wav" -> "audio/wav"
+        else -> "audio/mpeg"
+    }
+
     private fun uploads(ctx: Context) = ctx.getSharedPreferences("yoto_uploads", 0)
 
     /** Forget finished uploads (called once a playlist is saved). */
@@ -257,8 +266,11 @@ object Yoto {
         val up = send(ctx, Request.Builder().url("$API/media/transcode/audio/uploadUrl")).getJSONObject("upload")
         val url = up.getString("uploadUrl")
         val id = up.getString("uploadId")
-        val mime = type ?: ctx.contentResolver.getType(uri) ?: "audio/mpeg"
-        val len = length ?: (DocumentFile.fromSingleUri(ctx, uri)?.length() ?: -1L)
+        val isFile = uri.scheme == "file"
+        val mime = type ?: (if (isFile) mimeByName(uri.path.orEmpty()) else ctx.contentResolver.getType(uri))
+            ?: "audio/mpeg"
+        val len = length ?: (if (isFile) java.io.File(uri.path!!).length()
+        else DocumentFile.fromSingleUri(ctx, uri)?.length() ?: -1L)
 
         longClient.newCall(Request.Builder().url(url).put(UriBody(ctx, uri, mime, len)).build())
             .execute().use { r ->
