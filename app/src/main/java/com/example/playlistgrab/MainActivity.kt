@@ -1,7 +1,10 @@
 package com.example.playlistgrab
 
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -12,8 +15,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
@@ -45,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Screen(vm: MainViewModel) {
+    var tab by remember { mutableIntStateOf(0) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val ctx = vm.getApplication<android.app.Application>()
@@ -63,57 +72,150 @@ private fun Screen(vm: MainViewModel) {
         ) {
             Text("PlaylistGrab", style = MaterialTheme.typography.headlineSmall)
 
-            OutlinedTextField(
-                value = vm.link,
-                onValueChange = { vm.link = it },
-                label = { Text("Spotify or YouTube link") },
-                singleLine = true,
+            TabRow(selectedTabIndex = tab) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Downloader") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Chapter Splitter") })
+            }
+
+            if (tab == 0) DownloaderTab(vm) { picker.launch(null) }
+            else ChapterTab(vm) { picker.launch(null) }
+        }
+    }
+}
+
+@Composable
+private fun DownloaderTab(vm: MainViewModel, pickFolder: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+            value = vm.link,
+            onValueChange = { vm.link = it },
+            label = { Text("Spotify or YouTube link") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedButton(onClick = pickFolder, modifier = Modifier.fillMaxWidth()) {
+            Text(if (vm.folder == null) "Choose download folder" else "Folder set (tap to change)")
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Convert to MP3 with cover art", Modifier.weight(1f))
+            Switch(checked = vm.mp3, onCheckedChange = vm::toggleMp3, enabled = !vm.running)
+        }
+
+        if (vm.running) {
+            Button(onClick = vm::cancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        } else {
+            Button(
+                onClick = vm::start,
+                enabled = vm.link.isNotBlank(),
                 modifier = Modifier.fillMaxWidth()
-            )
+            ) { Text("Download") }
+        }
 
-            OutlinedButton(onClick = { picker.launch(null) }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (vm.folder == null) "Choose download folder" else "Folder set (tap to change)")
-            }
+        vm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (vm.playlistName.isNotEmpty()) Text(vm.playlistName, style = MaterialTheme.typography.titleMedium)
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Convert to MP3 with cover art", Modifier.weight(1f))
-                Switch(checked = vm.mp3, onCheckedChange = vm::toggleMp3, enabled = !vm.running)
-            }
-
-            if (vm.running) {
-                Button(onClick = vm::cancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
-            } else {
-                Button(
-                    onClick = vm::start,
-                    enabled = vm.link.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Download") }
-            }
-
-            vm.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (vm.playlistName.isNotEmpty()) Text(vm.playlistName, style = MaterialTheme.typography.titleMedium)
-
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(vm.rows) { row ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(row.track.title, maxLines = 1)
-                            Text(
-                                row.error ?: row.track.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                color = if (row.error != null) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        when (row.status) {
-                            Status.Pending -> Text("…")
-                            Status.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Status.Done -> Text("✓")
-                            Status.Failed -> Text("✗", color = MaterialTheme.colorScheme.error)
-                        }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(vm.rows) { row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(row.track.title, maxLines = 1)
+                        Text(
+                            row.error ?: row.track.artist,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            color = if (row.error != null) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    when (row.status) {
+                        Status.Pending -> Text("…")
+                        Status.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        Status.Done -> Text("✓")
+                        Status.Failed -> Text("✗", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun displayName(ctx: Context, uri: Uri): String =
+    ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "audiobook"
+
+private fun timeLabel(us: Long): String {
+    val total = us / 1_000_000
+    return "%d:%02d:%02d".format(total / 3600, (total / 60) % 60, total % 60)
+}
+
+@Composable
+private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
+    val ctx = LocalContext.current
+    val s = SplitState
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            s.fileUri = uri
+            s.fileName = displayName(ctx, uri)
+            s.chapters.clear()
+            s.message = null
+            s.splitDone = false
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedButton(
+            onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
+            enabled = !s.busy,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text(if (s.fileUri == null) "Choose audiobook file" else s.fileName, maxLines = 1) }
+
+        if (s.busy) {
+            Text(s.status)
+            LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+            Button(onClick = { SplitService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+        } else {
+            Button(
+                onClick = { s.fileUri?.let { SplitService.analyze(ctx, it) } },
+                enabled = s.fileUri != null,
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Find chapters") }
+        }
+
+        s.message?.let {
+            Text(
+                it,
+                color = if (s.splitDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
+        }
+
+        if (s.chapters.isNotEmpty() && !s.busy) {
+            Text(
+                "${s.chapters.count { it.include }} tracks. Untick a row to merge it into the one before.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedButton(onClick = pickFolder, modifier = Modifier.fillMaxWidth()) {
+                Text(if (vm.folder == null) "Choose output folder" else "Output folder set (tap to change)")
+            }
+            Button(
+                onClick = { vm.folder?.let { SplitService.split(ctx, it) } },
+                enabled = vm.folder != null && s.chapters.any { it.include },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Split into tracks") }
+        }
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(s.chapters) { row ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = row.include, onCheckedChange = { row.include = it }, enabled = !s.busy)
+                    Text(row.title, Modifier.weight(1f), maxLines = 1)
+                    Text(timeLabel(row.startUs), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

@@ -1,0 +1,287 @@
+package com.example.playlistgrab
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import java.io.File
+
+class ChapterRow(val startUs: Long, title: String) {
+    var title by mutableStateOf(title)
+    var include by mutableStateOf(true)
+}
+
+/** State shared between SplitService (writes) and the UI (reads). */
+object SplitState {
+    var fileUri by mutableStateOf<Uri?>(null)
+    var fileName by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var progress by mutableStateOf(0f)
+    var message by mutableStateOf<String?>(null)
+    var splitDone by mutableStateOf(false)
+    var durationUs = 0L
+    val chapters = mutableStateListOf<ChapterRow>()
+}
+
+class SplitService : Service() {
+    companion object {
+        private const val ACTION_ANALYZE = "analyze"
+        private const val ACTION_SPLIT = "split"
+        private const val ACTION_CANCEL = "cancel"
+        private const val CHANNEL = "downloads"
+        private const val NOTIF_ID = 3
+        private const val DONE_ID = 4
+
+        fun analyze(ctx: Context, uri: Uri) = ContextCompat.startForegroundService(
+            ctx, Intent(ctx, SplitService::class.java).setAction(ACTION_ANALYZE).putExtra("uri", uri.toString())
+        )
+
+        fun split(ctx: Context, folder: Uri) = ContextCompat.startForegroundService(
+            ctx, Intent(ctx, SplitService::class.java).setAction(ACTION_SPLIT).putExtra("folder", folder.toString())
+        )
+
+        fun cancel(ctx: Context) {
+            ctx.startService(Intent(ctx, SplitService::class.java).setAction(ACTION_CANCEL))
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotifMs = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_CANCEL -> job?.cancel()
+            ACTION_ANALYZE, ACTION_SPLIT -> if (job?.isActive != true) {
+                ServiceCompat.startForeground(
+                    this, NOTIF_ID, notification("Starting…"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+                val action = intent.action
+                job = scope.launch {
+                    if (action == ACTION_ANALYZE) analyze(Uri.parse(intent.getStringExtra("uri")))
+                    else split(Uri.parse(intent.getStringExtra("folder")))
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    // ---- step 1: find chapters ----
+
+    private suspend fun analyze(uri: Uri) {
+        val s = SplitState
+        val self = currentCoroutineContext()[Job]!!
+        val cancelled = { !self.isActive }
+        begin()
+        s.chapters.clear()
+        s.splitDone = false
+        var finalText = "Chapter search finished"
+        try {
+            s.status = "Scanning for pauses…"
+            val (duration, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) {
+                s.progress = it
+                tick("Scanning for pauses… ${(it * 100).toInt()}%")
+            }
+            s.durationUs = duration
+            val pauses = ChapterEngine.findPauses(rms)
+
+            val model = ModelManager.ensure(applicationContext) {
+                s.status = it
+                tick(it, force = true)
+            }
+            val found = try {
+                s.progress = 0f
+                ChapterEngine.detect(
+                    applicationContext, uri, model,
+                    listOf(0L) + pauses.map { it.speechStartUs }, cancelled
+                ) { done, total ->
+                    s.progress = done / total.toFloat()
+                    s.status = "Listening for chapter titles… $done/$total"
+                    tick(s.status)
+                }
+            } finally {
+                model.close()
+            }
+
+            val rows = ArrayList<ChapterRow>()
+            if (found.isNotEmpty() && found.first().startUs > 3_000_000L) rows.add(ChapterRow(0, "Intro"))
+            found.forEachIndexed { i, f ->
+                rows.add(ChapterRow(if (i == 0 && f.startUs <= 3_000_000L) 0 else f.startUs, f.title))
+            }
+            if (rows.isEmpty()) {
+                s.message = "No chapter announcements found. The book may not read them aloud, " +
+                    "or it isn't in English."
+            } else {
+                s.chapters.addAll(rows)
+            }
+            finalText = if (rows.isEmpty()) "No chapters found" else "Found ${rows.size} chapters. Open the app to review."
+        } catch (e: CancellationException) {
+            s.message = "Cancelled"
+            finalText = "Cancelled"
+        } catch (e: Throwable) {
+            s.message = e.message ?: "Something went wrong"
+            finalText = s.message!!
+        } finally {
+            end(finalText)
+        }
+    }
+
+    // ---- step 2: split ----
+
+    private suspend fun split(folder: Uri) {
+        val s = SplitState
+        val src = s.fileUri ?: return
+        val self = currentCoroutineContext()[Job]!!
+        begin()
+        var finalText = "Split finished"
+        try {
+            val chosen = s.chapters.filter { it.include }
+            if (chosen.isEmpty()) error("No chapters selected")
+            // Unticked chapters merge into the one before; the first track always starts at 0
+            val starts = chosen.map { it.startUs }.toMutableList().also { it[0] = 0L }
+            val ends = starts.drop(1) + (if (s.durationUs > 0) s.durationUs else Long.MAX_VALUE)
+
+            val root = DocumentFile.fromTreeUri(this, folder) ?: error("Can't open the output folder")
+            val bookName = safe(s.fileName.substringBeforeLast('.').ifBlank { "Audiobook" })
+            val dir = root.findFile(bookName)?.takeIf { it.isDirectory }
+                ?: root.createDirectory(bookName) ?: error("Couldn't create output folder")
+
+            for ((i, row) in chosen.withIndex()) {
+                if (!self.isActive) throw CancellationException("cancelled")
+                s.status = "Writing ${i + 1}/${chosen.size}: ${row.title}"
+                s.progress = i / chosen.size.toFloat()
+                tick(s.status)
+                val tmp = File(cacheDir, "segment.tmp")
+                try {
+                    val ext = ChapterEngine.cutSegment(applicationContext, src, starts[i], ends[i], tmp)
+                    val mime = when (ext) {
+                        "mp3" -> "audio/mpeg"
+                        "ogg" -> "audio/ogg"
+                        else -> "audio/mp4"
+                    }
+                    val name = "%02d - %s.%s".format(i + 1, safe(row.title), ext)
+                    val file = dir.createFile(mime, name) ?: error("Couldn't create $name")
+                    contentResolver.openOutputStream(file.uri)!!.use { out ->
+                        tmp.inputStream().use { it.copyTo(out) }
+                    }
+                } finally {
+                    tmp.delete()
+                }
+            }
+            s.progress = 1f
+            s.splitDone = true
+            s.message = "Done: ${chosen.size} tracks saved in \"$bookName\""
+            finalText = s.message!!
+        } catch (e: CancellationException) {
+            s.message = "Cancelled"
+            finalText = "Cancelled"
+        } catch (e: Throwable) {
+            s.message = e.message ?: "Something went wrong"
+            finalText = s.message!!
+        } finally {
+            end(finalText)
+        }
+    }
+
+    // ---- helpers ----
+
+    private fun safe(s: String) = s.replace(Regex("""[\\/:*?"<>|]"""), "_")
+
+    private fun begin() {
+        SplitState.busy = true
+        SplitState.message = null
+        SplitState.progress = 0f
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:split")
+            .apply { acquire(6 * 60 * 60 * 1000L) }
+    }
+
+    private fun end(text: String) {
+        SplitState.busy = false
+        wakeLock?.let { if (it.isHeld) it.release() }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).notify(
+            DONE_ID,
+            NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Chapter Splitter")
+                .setContentText(text)
+                .setAutoCancel(true)
+                .setContentIntent(openApp())
+                .build()
+        )
+        stopSelf()
+    }
+
+    /** Updates the ongoing notification at most once a second. */
+    private fun tick(text: String, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastNotifMs < 1000) return
+        lastNotifMs = now
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun notification(text: String): Notification {
+        val cancel = PendingIntent.getService(
+            this, 1,
+            Intent(this, SplitService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Chapter Splitter")
+            .setContentText(text)
+            .setProgress(100, (SplitState.progress * 100).toInt(), false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp())
+            .addAction(0, "Cancel", cancel)
+            .build()
+    }
+}
