@@ -1,0 +1,230 @@
+package com.example.playlistgrab
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CancellationException
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+
+class YotoFile(title: String, val uri: Uri) {
+    var title by mutableStateOf(title)
+}
+
+/** State shared between YotoService (writes) and the UI (reads). */
+object YotoState {
+    var title by mutableStateOf("")
+    val files = mutableStateListOf<YotoFile>()
+    var busy by mutableStateOf(false)
+    var status by mutableStateOf("")
+    var progress by mutableStateOf(0f)
+    var message by mutableStateOf<String?>(null)
+    var success by mutableStateOf(false)
+}
+
+private class UriBody(
+    private val ctx: Context, private val uri: Uri, private val type: String, private val len: Long
+) : RequestBody() {
+    override fun contentType() = type.toMediaTypeOrNull()
+    override fun contentLength() = len
+    override fun writeTo(sink: BufferedSink) {
+        ctx.contentResolver.openInputStream(uri)!!.source().use { sink.writeAll(it) }
+    }
+}
+
+/** Yoto login (OAuth + PKCE) and MYO playlist upload. See https://yoto.dev */
+object Yoto {
+    private const val AUTH = "https://login.yotoplay.com"
+    private const val API = "https://api.yotoplay.com"
+    const val REDIRECT = "playlistgrab://callback"
+    private const val SCOPE = "user:content:manage offline_access"
+
+    private val longClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .writeTimeout(15, TimeUnit.MINUTES)
+            .readTimeout(5, TimeUnit.MINUTES)
+            .build()
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("yoto", 0)
+
+    fun clientId(ctx: Context) = prefs(ctx).getString("client_id", "") ?: ""
+    fun setClientId(ctx: Context, id: String) = prefs(ctx).edit().putString("client_id", id).apply()
+    fun isLoggedIn(ctx: Context) = prefs(ctx).getString("refresh", null) != null
+    fun logout(ctx: Context) =
+        prefs(ctx).edit().remove("refresh").remove("access").remove("exp").apply()
+
+    // ---- login ----
+
+    private fun b64(bytes: ByteArray) =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+    private fun random(n: Int) = b64(ByteArray(n).also { SecureRandom().nextBytes(it) })
+
+    /** Opens Yoto's login page in the browser. The result comes back to [REDIRECT]. */
+    fun loginIntent(ctx: Context): Intent {
+        val verifier = random(48)
+        val state = random(16)
+        val challenge = b64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+        prefs(ctx).edit().putString("verifier", verifier).putString("state", state).apply()
+        val uri = Uri.parse("$AUTH/authorize").buildUpon()
+            .appendQueryParameter("audience", API)
+            .appendQueryParameter("scope", SCOPE)
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("client_id", clientId(ctx))
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("redirect_uri", REDIRECT)
+            .appendQueryParameter("state", state)
+            .build()
+        return Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun handleCallback(ctx: Context, uri: Uri) {
+        val p = prefs(ctx)
+        uri.getQueryParameter("error")?.let { error(uri.getQueryParameter("error_description") ?: it) }
+        if (uri.getQueryParameter("state") != p.getString("state", null)) error("Login state mismatch, please try again")
+        val code = uri.getQueryParameter("code") ?: error("No login code returned")
+        val verifier = p.getString("verifier", null) ?: error("Login expired, please try again")
+        tokenRequest(
+            ctx, "grant_type" to "authorization_code", "client_id" to clientId(ctx),
+            "code_verifier" to verifier, "code" to code, "redirect_uri" to REDIRECT
+        )
+        p.edit().remove("verifier").remove("state").apply()
+    }
+
+    private fun tokenRequest(ctx: Context, vararg fields: Pair<String, String>) {
+        val body = FormBody.Builder().apply { fields.forEach { add(it.first, it.second) } }.build()
+        val req = Request.Builder().url("$AUTH/oauth/token").post(body).build()
+        httpClient.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) {
+                if (r.code in 400..403 && fields.any { it.second == "refresh_token" }) logout(ctx)
+                error("Yoto login failed (${r.code}): ${text.take(200)}")
+            }
+            val j = JSONObject(text)
+            val e = prefs(ctx).edit()
+                .putString("access", j.getString("access_token"))
+                .putLong("exp", System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000)
+            // Refresh tokens are single use: always store the new one
+            if (j.has("refresh_token")) e.putString("refresh", j.getString("refresh_token"))
+            e.apply()
+        }
+    }
+
+    @Synchronized
+    private fun accessToken(ctx: Context): String {
+        val p = prefs(ctx)
+        val access = p.getString("access", null)
+        if (access != null && System.currentTimeMillis() < p.getLong("exp", 0) - 60_000) return access
+        val refresh = p.getString("refresh", null) ?: error("Please log in to Yoto again")
+        tokenRequest(
+            ctx, "grant_type" to "refresh_token", "client_id" to clientId(ctx), "refresh_token" to refresh
+        )
+        return p.getString("access", null) ?: error("Please log in to Yoto again")
+    }
+
+    // ---- API ----
+
+    private fun send(ctx: Context, builder: Request.Builder): JSONObject {
+        val req = builder
+            .header("Authorization", "Bearer ${accessToken(ctx)}")
+            .header("Accept", "application/json")
+            .build()
+        httpClient.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) error("Yoto error ${r.code}: ${text.take(300)}")
+            return if (text.isBlank()) JSONObject() else JSONObject(text)
+        }
+    }
+
+    private fun uploadAudio(ctx: Context, uri: Uri, cancelled: () -> Boolean): Pair<String, JSONObject> {
+        val up = send(ctx, Request.Builder().url("$API/media/transcode/audio/uploadUrl")).getJSONObject("upload")
+        val url = up.getString("uploadUrl")
+        val id = up.getString("uploadId")
+        val type = ctx.contentResolver.getType(uri) ?: "audio/mpeg"
+        val len = DocumentFile.fromSingleUri(ctx, uri)?.length() ?: -1L
+
+        longClient.newCall(Request.Builder().url(url).put(UriBody(ctx, uri, type, len)).build())
+            .execute().use { r ->
+                if (!r.isSuccessful) error("Upload to Yoto failed (HTTP ${r.code})")
+            }
+
+        repeat(300) { // up to about 5 minutes
+            if (cancelled()) throw CancellationException("cancelled")
+            val t = send(ctx, Request.Builder().url("$API/media/upload/$id/transcoded?loudnorm=false"))
+                .optJSONObject("transcode")
+            if (t != null && !t.isNull("transcodedSha256")) {
+                return t.getString("transcodedSha256") to t.getJSONObject("transcodedInfo")
+            }
+            Thread.sleep(1000)
+        }
+        error("Yoto took too long to process the audio")
+    }
+
+    /** Uploads each file as its own track and creates the playlist. Returns Yoto's card id if given. */
+    fun uploadPlaylist(
+        ctx: Context, title: String, files: List<YotoFile>,
+        cancelled: () -> Boolean, onStatus: (String, Float) -> Unit
+    ): String? {
+        val chapters = JSONArray()
+        var totalDuration = 0.0
+        var totalSize = 0L
+        for ((i, f) in files.withIndex()) {
+            if (cancelled()) throw CancellationException("cancelled")
+            onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
+            val (sha, info) = uploadAudio(ctx, f.uri, cancelled)
+            val track = JSONObject()
+                .put("key", "01")
+                .put("title", f.title)
+                .put("trackUrl", "yoto:#$sha")
+                .put("type", "audio")
+                .put("overlayLabel", "${i + 1}")
+            for (k in listOf("duration", "fileSize", "channels", "format")) info.opt(k)?.let { track.put(k, it) }
+            chapters.put(
+                JSONObject()
+                    .put("key", "%02d".format(i + 1))
+                    .put("title", f.title)
+                    .put("overlayLabel", "${i + 1}")
+                    .put("tracks", JSONArray().put(track))
+            )
+            totalDuration += info.optDouble("duration", 0.0)
+            totalSize += info.optLong("fileSize", 0)
+        }
+        onStatus("Creating playlist…", 1f)
+        val content = JSONObject()
+            .put("title", title)
+            .put("content", JSONObject().put("chapters", chapters))
+            .put(
+                "metadata", JSONObject().put(
+                    "media", JSONObject()
+                        .put("duration", totalDuration)
+                        .put("fileSize", totalSize)
+                        .put("readableFileSize", Math.round(totalSize / 1048576.0 * 10) / 10.0)
+                )
+            )
+        val resp = send(
+            ctx,
+            Request.Builder().url("$API/content")
+                .post(content.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+        )
+        return resp.optJSONObject("card")?.optString("cardId")
+    }
+}

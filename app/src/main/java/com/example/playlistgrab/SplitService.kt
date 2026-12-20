@@ -49,6 +49,7 @@ object SplitState {
     var cachedRms: FloatArray? = null // so re-searching with other settings skips the slow scan
     var cachedUri: Uri? = null
     val chapters = mutableStateListOf<ChapterRow>()
+    val saved = mutableStateListOf<YotoFile>() // tracks from the latest split, for "Send to Yoto"
 }
 
 class SplitService : Service() {
@@ -193,6 +194,7 @@ class SplitService : Service() {
         val src = s.fileUri ?: return
         val self = currentCoroutineContext()[Job]!!
         begin()
+        s.saved.clear()
         var finalText = "Split finished"
         try {
             val chosen = s.chapters.filter { it.include }
@@ -225,6 +227,7 @@ class SplitService : Service() {
                     contentResolver.openOutputStream(file.uri)!!.use { out ->
                         tmp.inputStream().use { it.copyTo(out) }
                     }
+                    s.saved.add(YotoFile(row.title, file.uri))
                 } finally {
                     tmp.delete()
                 }

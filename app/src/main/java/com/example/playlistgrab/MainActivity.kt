@@ -48,6 +48,12 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == Intent.ACTION_SEND) {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let { vm.link = it }
         }
+        intent?.data?.let {
+            if (it.scheme == "playlistgrab") {
+                vm.yotoCallback(it)
+                intent.data = null // login codes are single use
+            }
+        }
     }
 }
 
@@ -74,11 +80,15 @@ private fun Screen(vm: MainViewModel) {
 
             TabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Downloader") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Chapter Splitter") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Splitter") })
+                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Yoto") })
             }
 
-            if (tab == 0) DownloaderTab(vm) { picker.launch(null) }
-            else ChapterTab(vm) { picker.launch(null) }
+            when (tab) {
+                0 -> DownloaderTab(vm) { picker.launch(null) }
+                1 -> ChapterTab(vm) { picker.launch(null) }
+                else -> YotoTab(vm)
+            }
         }
     }
 }
@@ -241,6 +251,103 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit) {
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(timeLabel(row.startUs), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YotoTab(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val y = YotoState
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.forEach { u ->
+            try {
+                ctx.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            y.files.add(YotoFile(displayName(ctx, u).substringBeforeLast('.'), u))
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!vm.yotoLoggedIn) {
+            OutlinedTextField(
+                value = vm.yotoClientId,
+                onValueChange = { vm.yotoClientId = it },
+                label = { Text("Yoto client ID") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
+            Text(
+                "Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Logged in to Yoto", Modifier.weight(1f))
+                TextButton(onClick = vm::yotoLogout) { Text("Log out") }
+            }
+        }
+        vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+
+        if (vm.yotoLoggedIn) {
+            OutlinedTextField(
+                value = y.title, onValueChange = { y.title = it },
+                label = { Text("Playlist title") }, singleLine = true,
+                enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = { picker.launch(arrayOf("audio/*")) },
+                enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+            ) { Text("Add audio files") }
+            OutlinedButton(
+                onClick = {
+                    if (y.title.isBlank()) y.title = DownloadState.playlistName
+                    y.files.addAll(DownloadState.saved.map { YotoFile(it.title, it.uri) })
+                },
+                enabled = !y.busy && DownloadState.saved.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Add last downloads (${DownloadState.saved.size})") }
+            OutlinedButton(
+                onClick = {
+                    if (y.title.isBlank()) y.title = SplitState.fileName.substringBeforeLast('.')
+                    y.files.addAll(SplitState.saved.map { YotoFile(it.title, it.uri) })
+                },
+                enabled = !y.busy && SplitState.saved.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Add last split tracks (${SplitState.saved.size})") }
+
+            if (y.busy) {
+                Text(y.status)
+                LinearProgressIndicator(progress = { y.progress }, modifier = Modifier.fillMaxWidth())
+                Button(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            } else {
+                Button(
+                    onClick = { YotoService.upload(ctx) },
+                    enabled = y.files.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Upload ${y.files.size} tracks to Yoto") }
+            }
+
+            y.message?.let {
+                Text(
+                    it,
+                    color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            }
+
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items(y.files.toList()) { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = f.title, onValueChange = { f.title = it },
+                            singleLine = true, enabled = !y.busy, modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { y.files.remove(f) }, enabled = !y.busy) { Text("✕") }
+                    }
                 }
             }
         }

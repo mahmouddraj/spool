@@ -8,6 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** UI state only. The actual downloading happens in DownloadService so it survives leaving the app. */
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -56,5 +59,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         getApplication<Application>().startService(
             Intent(getApplication(), DownloadService::class.java).setAction(DownloadService.ACTION_CANCEL)
         )
+    }
+
+    // ---- Yoto login ----
+
+    var yotoClientId by mutableStateOf(Yoto.clientId(app))
+    var yotoLoggedIn by mutableStateOf(Yoto.isLoggedIn(app))
+        private set
+    var yotoNote by mutableStateOf<String?>(null)
+        private set
+
+    fun yotoLogin() {
+        if (yotoClientId.isBlank()) {
+            yotoNote = "Enter your Yoto client ID first"
+            return
+        }
+        Yoto.setClientId(getApplication(), yotoClientId.trim())
+        yotoNote = null
+        getApplication<Application>().startActivity(Yoto.loginIntent(getApplication()))
+    }
+
+    fun yotoCallback(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                Yoto.handleCallback(getApplication(), uri)
+                yotoLoggedIn = true
+                yotoNote = "Logged in to Yoto"
+            } catch (e: Exception) {
+                yotoNote = e.message ?: "Yoto login failed"
+            }
+        }
+    }
+
+    fun yotoLogout() {
+        Yoto.logout(getApplication())
+        yotoLoggedIn = false
     }
 }

@@ -42,6 +42,7 @@ object DownloadState {
     var message by mutableStateOf<String?>(null)
     var running by mutableStateOf(false)
     val rows = mutableStateListOf<TrackRow>()
+    val saved = mutableStateListOf<YotoFile>() // files from the latest run, for "Send to Yoto"
 }
 
 class DownloadService : Service() {
@@ -93,6 +94,7 @@ class DownloadService : Service() {
         val s = DownloadState
         s.running = true
         s.message = null
+        s.saved.clear()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:download")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -115,7 +117,8 @@ class DownloadService : Service() {
                 row.status = Status.Downloading
                 notify(row.track.title, s.rows.count { it.status == Status.Done }, total)
                 try {
-                    if (ytUrl != null) downloadUrl(row, ytUrl, root) else download(row.track, root)
+                    val saved = if (ytUrl != null) downloadUrl(row, ytUrl, root) else download(row.track, root)
+                    s.saved.add(YotoFile(row.track.title, saved))
                     row.status = Status.Done
                 } catch (e: CancellationException) {
                     row.status = Status.Pending
@@ -158,20 +161,20 @@ class DownloadService : Service() {
 
     private fun safeName(s: String) = s.replace(Regex("""[\\/:*?"<>|]"""), "_")
 
-    private fun download(track: TrackInfo, root: DocumentFile) {
+    private fun download(track: TrackInfo, root: DocumentFile): Uri {
         val name = safeName("${track.artist} - ${track.title}")
-        if (root.findFile("$name.${if (mp3) "mp3" else "m4a"}") != null) return // already downloaded
-        save(AudioSource.fetch(applicationContext, track, mp3), name, root)
+        root.findFile("$name.${if (mp3) "mp3" else "m4a"}")?.let { return it.uri } // already downloaded
+        return save(AudioSource.fetch(applicationContext, track, mp3), name, root)
     }
 
-    private fun downloadUrl(row: TrackRow, url: String, root: DocumentFile) {
+    private fun downloadUrl(row: TrackRow, url: String, root: DocumentFile): Uri {
         val tmp = AudioSource.fetchUrl(applicationContext, url, mp3)
         val title = tmp.nameWithoutExtension
         row.track = TrackInfo(title, "YouTube")
-        save(tmp, safeName(title), root)
+        return save(tmp, safeName(title), root)
     }
 
-    private fun save(tmp: File, name: String, root: DocumentFile) {
+    private fun save(tmp: File, name: String, root: DocumentFile): Uri {
         try {
             val ext = tmp.extension
             val mime = when (ext) {
@@ -190,6 +193,7 @@ class DownloadService : Service() {
                 file.delete() // don't leave partial files behind
                 throw e
             }
+            return file.uri
         } finally {
             tmp.parentFile?.deleteRecursively()
         }

@@ -1,0 +1,155 @@
+package com.example.playlistgrab
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+
+/** Uploads the files in [YotoState] to Yoto as one MYO playlist, in the background. */
+class YotoService : Service() {
+    companion object {
+        private const val ACTION_UPLOAD = "upload"
+        private const val ACTION_CANCEL = "cancel"
+        private const val CHANNEL = "downloads"
+        private const val NOTIF_ID = 5
+        private const val DONE_ID = 6
+
+        fun upload(ctx: Context) = ContextCompat.startForegroundService(
+            ctx, Intent(ctx, YotoService::class.java).setAction(ACTION_UPLOAD)
+        )
+
+        fun cancel(ctx: Context) {
+            ctx.startService(Intent(ctx, YotoService::class.java).setAction(ACTION_CANCEL))
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var job: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotifMs = 0L
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "Downloads", NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_CANCEL -> job?.cancel()
+            ACTION_UPLOAD -> if (job?.isActive != true) {
+                ServiceCompat.startForeground(
+                    this, NOTIF_ID, notification("Starting…"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+                job = scope.launch { run() }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun run() {
+        val y = YotoState
+        val self = currentCoroutineContext()[Job]!!
+        y.busy = true
+        y.message = null
+        y.success = false
+        y.progress = 0f
+        wakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "playlistgrab:yoto")
+            .apply { acquire(6 * 60 * 60 * 1000L) }
+        var finalText: String
+        try {
+            val title = y.title.trim().ifEmpty { "My playlist" }
+            val files = y.files.toList()
+            if (files.isEmpty()) error("Add some audio first")
+            Yoto.uploadPlaylist(applicationContext, title, files, { !self.isActive }) { text, p ->
+                y.status = text
+                y.progress = p
+                tick(text)
+            }
+            y.files.clear()
+            y.success = true
+            y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +
+                "and tap Link to a MYO card."
+            finalText = "Playlist \"$title\" is on Yoto"
+        } catch (e: CancellationException) {
+            y.message = "Cancelled"
+            finalText = "Cancelled"
+        } catch (e: Throwable) {
+            y.message = e.message ?: "Something went wrong"
+            finalText = y.message!!
+        } finally {
+            y.busy = false
+            wakeLock?.let { if (it.isHeld) it.release() }
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        getSystemService(NotificationManager::class.java).notify(
+            DONE_ID,
+            NotificationCompat.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Yoto upload")
+                .setContentText(finalText)
+                .setAutoCancel(true)
+                .setContentIntent(openApp())
+                .build()
+        )
+        stopSelf()
+    }
+
+    private fun tick(text: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastNotifMs < 1000) return
+        lastNotifMs = now
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun notification(text: String): Notification {
+        val cancel = PendingIntent.getService(
+            this, 2,
+            Intent(this, YotoService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle("Uploading to Yoto")
+            .setContentText(text)
+            .setProgress(100, (YotoState.progress * 100).toInt(), false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp())
+            .addAction(0, "Cancel", cancel)
+            .build()
+    }
+}
