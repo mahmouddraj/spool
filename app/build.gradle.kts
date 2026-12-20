@@ -12,9 +12,20 @@ android {
         applicationId = "com.spool.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        // CI passes the run number so every build is newer than the last
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = "0.${project.findProperty("versionCode") ?: 1}"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+
+    signingConfigs {
+        // Fixed key so each build can update the previous one
+        getByName("debug") {
+            storeFile = file("spool-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildFeatures { compose = true }

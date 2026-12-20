@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,8 +20,18 @@ jobs:
         with:
           gradle-version: 8.9
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon -PversionCode=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:
           name: Spool-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Publish release (the app checks this for updates)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          RUN: ${{ github.run_number }}
+        run: |
+          TITLE=$(printf '%s' "$COMMIT_MSG" | head -n1)
+          [ -z "$TITLE" ] && TITLE="Spool build $RUN"
+          cp app/build/outputs/apk/debug/app-debug.apk "Spool-$RUN.apk"
+          gh release create "build-$RUN" "Spool-$RUN.apk" --title "$TITLE" --notes "Automated build $RUN" --latest

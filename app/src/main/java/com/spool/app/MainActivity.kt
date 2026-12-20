@@ -73,6 +73,47 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Screen(vm: MainViewModel) {
     var tab by remember { mutableIntStateOf(0) }
+    val uctx = LocalContext.current
+    val uscope = rememberCoroutineScope()
+    var update by remember { mutableStateOf<Updater.Release?>(null) }
+    var updProgress by remember { mutableStateOf<Int?>(null) }
+    var updError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { try { update = Updater.check(uctx) } catch (_: Exception) { } }
+    }
+    update?.let { r ->
+        AlertDialog(
+            onDismissRequest = { if (updProgress == null) update = null },
+            title = { Text("Update available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(r.title.ifBlank { "A new version of Spool is ready." })
+                    updProgress?.let { Text("Downloading… $it%") }
+                    updError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = updProgress == null, onClick = {
+                    updError = null
+                    updProgress = 0
+                    uscope.launch(Dispatchers.IO) {
+                        try {
+                            val f = Updater.download(uctx, r) { updProgress = it }
+                            updProgress = null
+                            if (Updater.install(uctx, f)) update = null
+                            else updError = "Allow installs from Spool, then tap Update again."
+                        } catch (e: Exception) {
+                            updProgress = null
+                            updError = e.message ?: "Update failed"
+                        }
+                    }
+                }) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(enabled = updProgress == null, onClick = { update = null }) { Text("Later") }
+            }
+        )
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             val ctx = vm.getApplication<android.app.Application>()
