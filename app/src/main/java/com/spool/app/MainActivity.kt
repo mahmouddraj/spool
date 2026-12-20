@@ -131,6 +131,7 @@ private fun Screen(vm: MainViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Spool", style = MaterialTheme.typography.headlineSmall)
+            Text("Build ${Updater.installedCode(uctx)}", style = MaterialTheme.typography.bodySmall)
 
             TabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Download") })
