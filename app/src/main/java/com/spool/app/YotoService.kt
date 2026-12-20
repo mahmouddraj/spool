@@ -98,6 +98,7 @@ class YotoService : Service() {
                 Yoto.appendTracks(applicationContext, target.cardId, files, { !self.isActive }, report)
                 y.files.clear()
                 Yoto.clearUploadCache(applicationContext)
+                YotoLibrary.playlists = emptyList() // so the Library reloads
                 y.success = true
                 y.message = "Added ${files.size} tracks to \"${target.title}\". They'll appear in the " +
                     "Yoto app and on the card after it syncs."
@@ -108,6 +109,7 @@ class YotoService : Service() {
                 )
                 y.files.clear()
                 Yoto.clearUploadCache(applicationContext)
+                YotoLibrary.playlists = emptyList() // so the Library reloads
                 y.clearCover()
                 y.success = true
                 y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +

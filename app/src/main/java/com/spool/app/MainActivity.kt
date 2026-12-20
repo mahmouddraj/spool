@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-        setContent { MaterialTheme { Screen(vm) } }
+        setContent { AppTheme { Screen(vm) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -80,252 +80,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable
-private fun Screen(vm: MainViewModel) {
-    var tab by remember { mutableIntStateOf(0) }
-    val uctx = LocalContext.current
-    val uscope = rememberCoroutineScope()
-    var update by remember { mutableStateOf<Updater.Release?>(null) }
-    var updProgress by remember { mutableStateOf<Int?>(null) }
-    var updError by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { try { update = Updater.check(uctx) } catch (_: Exception) { } }
-    }
-    update?.let { r ->
-        AlertDialog(
-            onDismissRequest = { if (updProgress == null) update = null },
-            title = { Text("Update available") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(r.title.ifBlank { "A new version of Spool is ready." })
-                    updProgress?.let { Text("Downloading… $it%") }
-                    updError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = updProgress == null, onClick = {
-                    updError = null
-                    updProgress = 0
-                    uscope.launch(Dispatchers.IO) {
-                        try {
-                            val f = Updater.download(uctx, r) { updProgress = it }
-                            updProgress = null
-                            if (Updater.install(uctx, f)) update = null
-                            else updError = "Allow installs from Spool, then tap Update again."
-                        } catch (e: Exception) {
-                            updProgress = null
-                            updError = e.message ?: "Update failed"
-                        }
-                    }
-                }) { Text("Update") }
-            },
-            dismissButton = {
-                TextButton(enabled = updProgress == null, onClick = { update = null }) { Text("Later") }
-            }
-        )
-    }
-    LaunchedEffect(vm.pendingSpool) {
-        if (vm.pendingSpool) {
-            tab = 0
-            vm.pendingSpool = false
-        }
-    }
-    var showOffer by remember { mutableStateOf(false) }
-    var offerPick by remember { mutableStateOf(false) }
-    LaunchedEffect(vm.running) {
-        if (!vm.running && vm.offerYoto) {
-            vm.offerYoto = false
-            if (DownloadState.saved.isNotEmpty()) showOffer = true
-        }
-    }
-    fun stageDownloads() =
-        stageForYoto(uctx, uscope, DownloadState.saved.toList(), DownloadState.playlistName)
-    if (showOffer) {
-        AlertDialog(
-            onDismissRequest = { showOffer = false },
-            title = { Text("Send to Yoto?") },
-            text = { Text("${DownloadState.saved.size} tracks downloaded.") },
-            confirmButton = {
-                Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = {
-                        showOffer = false
-                        YotoState.target = null
-                        stageDownloads()
-                        tab = 3
-                    }) { Text("New playlist") }
-                    TextButton(onClick = { showOffer = false; offerPick = true }) { Text("Add to existing playlist") }
-                    TextButton(onClick = { showOffer = false }) { Text("Not now") }
-                }
-            }
-        )
-    }
-    if (offerPick) {
-        PickPlaylistDialog(onPick = {
-            YotoState.target = it
-            offerPick = false
-            stageDownloads()
-            tab = 3
-        }) { offerPick = false }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            val ctx = vm.getApplication<android.app.Application>()
-            ctx.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            vm.chooseFolder(uri)
-        }
-    }
-
-    Surface(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.statusBarsPadding().navigationBarsPadding().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text("Spool", style = MaterialTheme.typography.headlineSmall)
-            Text("Build ${Updater.installedCode(uctx)}", style = MaterialTheme.typography.bodySmall)
-
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Spool") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Download") })
-                Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Split") })
-                Tab(selected = tab == 3, onClick = { tab = 3 }, text = { Text("Yoto") })
-                Tab(selected = tab == 4, onClick = { tab = 4 }, text = { Text("Library") })
-            }
-
-            when (tab) {
-                0 -> SpoolTab(vm) { tab = 3 }
-                1 -> DownloaderTab(vm, { picker.launch(null) }, { tab = 3 })
-                2 -> ChapterTab(vm, { picker.launch(null) }, { tab = 3 })
-                3 -> YotoTab(vm)
-                else -> LibraryTab(vm) { tab = 3 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpoolTab(vm: MainViewModel, goToYoto: () -> Unit) {
-    val ctx = LocalContext.current
-    val s = SpoolState
-    val y = YotoState
-    var showPick by remember { mutableStateOf(false) }
-    val working = s.busy || y.busy
-
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {
-            }
-            s.fileUri = uri
-            s.fileName = displayName(ctx, uri)
-            s.link = ""
-        }
-    }
-    if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
-
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (!vm.yotoLoggedIn) {
-                    Text("Log in to Yoto first.", color = MaterialTheme.colorScheme.error)
-                    OutlinedButton(onClick = goToYoto, modifier = Modifier.fillMaxWidth()) { Text("Go to Yoto login") }
-                }
-                OutlinedTextField(
-                    value = s.link,
-                    onValueChange = { s.link = it; if (it.isNotBlank()) s.fileUri = null },
-                    label = { Text("Spotify or YouTube link") },
-                    singleLine = true, enabled = !working,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
-                    enabled = !working, modifier = Modifier.fillMaxWidth()
-                ) { Text(if (s.fileUri == null) "Or choose an MP3 / M4B / M4A file" else s.fileName, maxLines = 1) }
-
-                Text("Playlist", style = MaterialTheme.typography.titleSmall)
-                val target = y.target
-                if (target == null) {
-                    OutlinedTextField(
-                        value = s.title, onValueChange = { s.title = it },
-                        label = { Text("New playlist title (optional)") }, singleLine = true,
-                        enabled = !working, modifier = Modifier.fillMaxWidth()
-                    )
-                    TextButton(onClick = { showPick = true }, enabled = !working) { Text("Add to an existing playlist instead") }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Adding to: ${target.title}", Modifier.weight(1f))
-                        TextButton(onClick = { y.target = null }, enabled = !working) { Text("New instead") }
-                    }
-                }
-
-                Text("Split into tracks", style = MaterialTheme.typography.titleSmall)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Auto", "Songs", "Fixed length", "Don't split").forEachIndexed { i, label ->
-                        FilterChip(
-                            selected = s.splitMode == i, onClick = { s.splitMode = i },
-                            enabled = !working, label = { Text(label) }
-                        )
-                    }
-                }
-                Text(
-                    when (s.splitMode) {
-                        0 -> "Uses chapter markers in the file if it has them, otherwise listens for \"Chapter 3\" or \"Part Two\" (English). Audio under 20 minutes stays as one track."
-                        1 -> "Splits one long recording into songs at the silences between them."
-                        2 -> "Cuts every ${s.chunkMinutes.toInt()} minutes."
-                        else -> "Keeps it as one track. Anything over 58 minutes is still cut up, because Yoto allows 60 minutes per track."
-                    } + " Spotify playlists and albums are already separate tracks, so they are never split.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (s.splitMode == 2) {
-                    Slider(
-                        value = s.chunkMinutes, onValueChange = { s.chunkMinutes = it.toInt().toFloat() },
-                        valueRange = 1f..60f, steps = 58, enabled = !working
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Even out volume", Modifier.weight(1f))
-                    Switch(checked = s.normalize, onCheckedChange = { s.normalize = it }, enabled = !working)
-                }
-                Text(
-                    "Trim and fade options on the Yoto tab apply here too. Spooling replaces any tracks waiting on the Yoto tab.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-
-                when {
-                    s.busy -> {
-                        Text(s.status)
-                        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
-                        Button(onClick = { SpoolService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
-                    }
-                    y.busy -> {
-                        Text(y.status)
-                        LinearProgressIndicator(progress = { y.progress }, modifier = Modifier.fillMaxWidth())
-                        Button(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
-                    }
-                    else -> Button(
-                        onClick = { SpoolService.start(ctx) },
-                        enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Spool it") }
-                }
-                s.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (!working) y.message?.let {
-                    Text(
-                        it,
-                        color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        }
-    }
-}
-
 /** Puts files on the Yoto tab, skipping ones already there, and grabs cover art from the first. */
-private fun stageForYoto(ctx: Context, scope: CoroutineScope, src: List<YotoFile>, defaultTitle: String) {
+internal fun stageForYoto(ctx: Context, scope: CoroutineScope, src: List<YotoFile>, defaultTitle: String) {
     val y = YotoState
     if (y.target == null && y.title.isBlank()) y.title = defaultTitle
     val have = y.files.map { it.uri }.toSet()
@@ -337,7 +93,7 @@ private fun stageForYoto(ctx: Context, scope: CoroutineScope, src: List<YotoFile
 }
 
 @Composable
-private fun DownloaderTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: () -> Unit) {
+internal fun DownloaderTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -407,17 +163,17 @@ private fun DownloaderTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: (
     }
 }
 
-private fun displayName(ctx: Context, uri: Uri): String =
+internal fun displayName(ctx: Context, uri: Uri): String =
     ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "audiobook"
 
-private fun timeLabel(us: Long): String {
+internal fun timeLabel(us: Long): String {
     val total = us / 1_000_000
     return "%d:%02d:%02d".format(total / 3600, (total / 60) % 60, total % 60)
 }
 
 @Composable
-private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: () -> Unit) {
+internal fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s = SplitState
@@ -537,11 +293,11 @@ private fun ChapterTab(vm: MainViewModel, pickFolder: () -> Unit, goToYoto: () -
     }
 }
 
-private fun readBytes(ctx: Context, uri: Uri): ByteArray =
+internal fun readBytes(ctx: Context, uri: Uri): ByteArray =
     ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
 
 @Composable
-private fun YotoTab(vm: MainViewModel) {
+internal fun UploadTab(vm: MainViewModel, goToSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val y = YotoState
@@ -570,7 +326,6 @@ private fun YotoTab(vm: MainViewModel) {
         }
     }
 
-    // Load Yoto's icon library once logged in, and give new tracks a matching icon
     LaunchedEffect(vm.yotoLoggedIn) {
         if (vm.yotoLoggedIn && YotoIcons.icons.isEmpty()) {
             withContext(Dispatchers.IO) {
@@ -582,7 +337,6 @@ private fun YotoTab(vm: MainViewModel) {
     val tgt = y.target
     var existing by remember { mutableStateOf<List<YotoTrackRow>>(emptyList()) }
     var warnings by remember { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(Unit) { y.loadOptions(ctx) }
     LaunchedEffect(tgt?.cardId, y.success, vm.yotoLoggedIn) {
         existing = if (tgt == null || !vm.yotoLoggedIn) emptyList() else withContext(Dispatchers.IO) {
             runCatching { Yoto.playlistTracks(ctx, tgt.cardId) }.getOrDefault(emptyList())
@@ -606,233 +360,159 @@ private fun YotoTab(vm: MainViewModel) {
     if (showAlbums) AlbumDialog(y.title, { b -> y.setCover(b, "image/jpeg") }) { showAlbums = false }
     if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
 
-    fun autoCoverFrom(files: List<YotoFile>) {
-        if (y.coverBytes == null && files.isNotEmpty()) scope.launch(Dispatchers.IO) {
-            ImageCache.embeddedArt(ctx, files.first().uri)?.let { runCatching { y.setCover(it, "image/jpeg") } }
-        }
+    if (!vm.yotoLoggedIn) {
+        NeedYoto(goToSettings)
+        return
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!vm.yotoLoggedIn) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = vm.yotoClientId,
-                        onValueChange = { vm.yotoClientId = it },
-                        label = { Text("Yoto client ID") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Section("Playlist") {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = tgt == null, onClick = { y.target = null },
+                        enabled = !y.busy, label = { Text("New playlist") }
                     )
-                    Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
+                    FilterChip(
+                        selected = tgt != null, onClick = { showPick = true },
+                        enabled = !y.busy,
+                        label = { Text(if (tgt == null) "Existing playlist" else "Existing: ${tgt.title}", maxLines = 1) }
+                    )
+                }
+                if (tgt == null) OutlinedTextField(
+                    value = y.title, onValueChange = { y.title = it },
+                    label = { Text("Playlist title") }, singleLine = true,
+                    enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            Section("Tracks") {
+                OutlinedButton(
+                    onClick = { picker.launch(arrayOf("audio/*")) },
+                    enabled = !y.busy, modifier = Modifier.fillMaxWidth()
+                ) { Text("Add audio files") }
+                if (y.files.isEmpty()) {
                     Text(
-                        "Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-        } else {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Logged in to Yoto", Modifier.weight(1f))
-                        TextButton(onClick = vm::yotoLogout) { Text("Log out") }
-                    }
-                    vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    val target = y.target
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (target == null) "Creating a new playlist" else "Adding to: ${target.title}",
-                            Modifier.weight(1f)
-                        )
-                        if (target == null) {
-                            TextButton(onClick = { showPick = true }, enabled = !y.busy) { Text("Add to existing") }
-                        } else {
-                            TextButton(onClick = { y.target = null }, enabled = !y.busy) { Text("New instead") }
-                        }
-                    }
-                    if (target == null) OutlinedTextField(
-                        value = y.title, onValueChange = { y.title = it },
-                        label = { Text("Playlist title") }, singleLine = true,
-                        enabled = !y.busy, modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedButton(
-                        onClick = { picker.launch(arrayOf("audio/*")) },
-                        enabled = !y.busy, modifier = Modifier.fillMaxWidth()
-                    ) { Text("Add audio files") }
-                    OutlinedButton(
-                        onClick = {
-                            stageForYoto(ctx, scope, DownloadState.saved.toList(), DownloadState.playlistName)
-                        },
-                        enabled = !y.busy && DownloadState.saved.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Add last downloads (${DownloadState.saved.size})") }
-                    OutlinedButton(
-                        onClick = {
-                            stageForYoto(ctx, scope, SplitState.saved.toList(), SplitState.fileName.substringBeforeLast('.'))
-                        },
-                        enabled = !y.busy && SplitState.saved.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Add last split tracks (${SplitState.saved.size})") }
-                }
-            }
-
-            // ---- cover art (new playlists only) ----
-            if (y.target == null) item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Cover art", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val preview = y.coverPreview
-                        if (preview != null) {
-                            Image(
-                                bitmap = preview, contentDescription = "Cover",
-                                modifier = Modifier.size(96.dp), contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Box(Modifier.size(96.dp)) { Text("No cover", Modifier.align(Alignment.Center)) }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            OutlinedButton(
-                                onClick = { coverPicker.launch(arrayOf("image/*")) },
-                                enabled = !y.busy
-                            ) { Text("Choose image") }
-                            OutlinedButton(
-                                onClick = { showAlbums = true },
-                                enabled = !y.busy
-                            ) { Text("Search album art") }
-                            Row {
-                                TextButton(
-                                    onClick = { autoCoverFrom(y.files.toList()) },
-                                    enabled = !y.busy && y.files.isNotEmpty()
-                                ) { Text("From track") }
-                                TextButton(
-                                    onClick = { y.clearCover() },
-                                    enabled = !y.busy && y.coverPreview != null
-                                ) { Text("Clear") }
-                            }
-                        }
-                    }
-                    coverNote?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                }
-            }
-
-            // ---- audio options ----
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Audio options", style = MaterialTheme.typography.titleSmall)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Even out volume", Modifier.weight(1f))
-                        Switch(
-                            checked = y.evenVolume,
-                            onCheckedChange = { y.evenVolume = it; y.saveOptions(ctx) },
-                            enabled = !y.busy
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Trim silence at start and end", Modifier.weight(1f))
-                        Switch(
-                            checked = y.trimSilence,
-                            onCheckedChange = { y.trimSilence = it; y.saveOptions(ctx) },
-                            enabled = !y.busy
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Fade out", Modifier.weight(1f))
-                        listOf(0f to "Off", 2f to "2 s", 5f to "5 s").forEach { (v, label) ->
-                            FilterChip(
-                                selected = y.fadeOutSec == v,
-                                onClick = { y.fadeOutSec = v; y.saveOptions(ctx) },
-                                enabled = !y.busy, label = { Text(label) }
-                            )
-                        }
-                    }
-                    Text("Icon when no picture fits the title", style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Music note", "Number", "Letter").forEachIndexed { i, label ->
-                            FilterChip(
-                                selected = y.iconFallback == i,
-                                onClick = { y.iconFallback = i; y.saveOptions(ctx) },
-                                enabled = !y.busy, label = { Text(label) }
-                            )
-                        }
-                    }
-                    if (y.trimSilence || y.fadeOutSec > 0f) {
-                        Text(
-                            "Trim and fade re-encode each track before upload, so it takes longer.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            }
-
-            if (dupes.isNotEmpty() && tgt != null) item {
-                Column {
-                    Text(
-                        "Already in \"${tgt.title}\": " + dupes.take(3).joinToString(", ") { "\"${it.title}\"" } +
-                            if (dupes.size > 3) " and ${dupes.size - 3} more" else "",
+                        "Nothing here yet. You can also send tracks here from Download music or Split audio.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { y.files.removeAll(dupes) }, enabled = !y.busy) {
-                        Text("Remove ${dupes.size} duplicate${if (dupes.size == 1) "" else "s"}")
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${y.files.size} tracks", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                        TextButton(
+                            onClick = { YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = existing.size) },
+                            enabled = !y.busy && YotoIcons.icons.isNotEmpty()
+                        ) { Text("Re-match icons") }
+                        TextButton(onClick = { y.files.clear() }, enabled = !y.busy) { Text("Clear") }
                     }
+                    Text(
+                        "Tap an icon to change it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
-            if (warnings.isNotEmpty()) item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    warnings.forEach {
-                        Text("Warning: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
+        }
 
-            // ---- upload ----
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (y.busy) {
+        items(y.files.toList()) { f ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).clickable(enabled = !y.busy) { iconTarget = f }) {
+                    val pv = f.iconPreview
+                    if (pv != null) Image(
+                        bitmap = pv, contentDescription = null,
+                        modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
+                    ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = f.title, onValueChange = { f.title = it },
+                    singleLine = true, enabled = !y.busy, modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { y.files.remove(f) }, enabled = !y.busy) { Text("✕") }
+            }
+        }
+
+        if (tgt == null) item {
+            Section("Cover art") {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val preview = y.coverPreview
+                    if (preview != null) {
+                        Image(
+                            bitmap = preview, contentDescription = "Cover",
+                            modifier = Modifier.size(96.dp), contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Box(Modifier.size(96.dp)) { Text("No cover", Modifier.align(Alignment.Center)) }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(onClick = { coverPicker.launch(arrayOf("image/*")) }, enabled = !y.busy) {
+                            Text("Choose image")
+                        }
+                        OutlinedButton(onClick = { showAlbums = true }, enabled = !y.busy) { Text("Search album art") }
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    val first = y.files.firstOrNull()
+                                    if (first != null) scope.launch(Dispatchers.IO) {
+                                        ImageCache.embeddedArt(ctx, first.uri)?.let { runCatching { y.setCover(it, "image/jpeg") } }
+                                    }
+                                },
+                                enabled = !y.busy && y.files.isNotEmpty()
+                            ) { Text("From track") }
+                            TextButton(onClick = { y.clearCover() }, enabled = !y.busy && y.coverPreview != null) { Text("Clear") }
+                        }
+                    }
+                }
+                coverNote?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        }
+
+        if (dupes.isNotEmpty() && tgt != null) item {
+            Section {
+                Text(
+                    "Already in \"${tgt.title}\": " + dupes.take(3).joinToString(", ") { "\"${it.title}\"" } +
+                        if (dupes.size > 3) " and ${dupes.size - 3} more" else "",
+                    color = MaterialTheme.colorScheme.error
+                )
+                OutlinedButton(onClick = { y.files.removeAll(dupes) }, enabled = !y.busy) {
+                    Text("Remove ${dupes.size} duplicate${if (dupes.size == 1) "" else "s"}")
+                }
+            }
+        }
+        if (warnings.isNotEmpty()) item {
+            Section("Heads up") {
+                warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (y.busy) {
+                    Section {
                         Text(y.status)
                         LinearProgressIndicator(progress = { y.progress }, modifier = Modifier.fillMaxWidth())
-                        Button(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
-                    } else {
-                        Button(
-                            onClick = { YotoService.upload(ctx) },
-                            enabled = y.files.isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (y.target == null) "Upload ${y.files.size} tracks to Yoto" else "Add ${y.files.size} tracks to playlist") }
+                        OutlinedButton(onClick = { YotoService.cancel(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
                     }
-                    y.message?.let {
+                } else {
+                    Button(
+                        onClick = { YotoService.upload(ctx) },
+                        enabled = y.files.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth().height(52.dp)
+                    ) {
                         Text(
-                            it,
-                            color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            if (tgt == null) "Upload ${y.files.size} tracks to Yoto" else "Add ${y.files.size} tracks to playlist",
+                            style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    if (y.files.isNotEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Tap an icon to change it", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(
-                                onClick = { YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = existing.size) },
-                                enabled = !y.busy && YotoIcons.icons.isNotEmpty()
-                            ) { Text("Re-match icons") }
-                        }
-                    }
                 }
-            }
-
-            items(y.files.toList()) { f ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(40.dp).clickable(enabled = !y.busy) { iconTarget = f }) {
-                        val pv = f.iconPreview
-                        if (pv != null) Image(
-                            bitmap = pv, contentDescription = null,
-                            modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
-                        ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedTextField(
-                        value = f.title, onValueChange = { f.title = it },
-                        singleLine = true, enabled = !y.busy, modifier = Modifier.weight(1f)
+                y.message?.let {
+                    Text(
+                        it,
+                        color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
-                    TextButton(onClick = { y.files.remove(f) }, enabled = !y.busy) { Text("✕") }
                 }
             }
         }
@@ -840,7 +520,7 @@ private fun YotoTab(vm: MainViewModel) {
 }
 
 @Composable
-private fun IconPickerDialog(initialQuery: String, onPicked: (String, String) -> Unit, onDismiss: () -> Unit) {
+internal fun IconPickerDialog(initialQuery: String, onPicked: (String, String) -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf(initialQuery) }
@@ -921,7 +601,7 @@ private fun IconPickerDialog(initialQuery: String, onPicked: (String, String) ->
 }
 
 @Composable
-private fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismiss: () -> Unit) {
+internal fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf(initial) }
     var results by remember { mutableStateOf<List<AlbumArt>>(emptyList()) }
@@ -979,7 +659,7 @@ private fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismis
 }
 
 @Composable
-private fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit) {
+internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val lib = YotoLibrary
@@ -1011,7 +691,7 @@ private fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit) {
     }
 
     if (!vm.yotoLoggedIn) {
-        Text("Log in on the Yoto tab to see your playlists.")
+        NeedYoto(goToSettings)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1024,19 +704,19 @@ private fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit) {
         lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(lib.playlists) { p ->
-                Row(
-                    Modifier.fillMaxWidth().clickable { open = p }.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RemoteImage(p.coverUrl, 56.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(p.title, maxLines = 1)
-                        Text(
-                            "Updated ${p.updatedAt.take(10)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Card(Modifier.fillMaxWidth().clickable { open = p }) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RemoteImage(p.coverUrl, 56.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(p.title, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Updated ${p.updatedAt.take(10)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text("›", style = MaterialTheme.typography.titleLarge)
                     }
                 }
             }
@@ -1045,7 +725,7 @@ private fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit) {
 }
 
 @Composable
-private fun TextPromptDialog(title: String, initial: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun TextPromptDialog(title: String, initial: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1062,7 +742,7 @@ private fun TextPromptDialog(title: String, initial: String, onDone: (String) ->
 }
 
 @Composable
-private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> Unit, onDismiss: () -> Unit) {
+internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var tracks by remember { mutableStateOf<List<YotoTrackRow>?>(null) }
@@ -1281,7 +961,7 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> 
 }
 
 @Composable
-private fun PickPlaylistDialog(onPick: (YotoPlaylist) -> Unit, onDismiss: () -> Unit) {
+internal fun PickPlaylistDialog(onPick: (YotoPlaylist) -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val lib = YotoLibrary
     LaunchedEffect(Unit) {

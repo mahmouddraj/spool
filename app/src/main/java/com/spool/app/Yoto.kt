@@ -73,14 +73,14 @@ object YotoState {
     var target by mutableStateOf<YotoPlaylist?>(null) // existing playlist to add to, or null for a new one
 
     // Audio options applied when uploading
-    var evenVolume by mutableStateOf(false)
+    var evenVolume by mutableStateOf(true)
     var trimSilence by mutableStateOf(false)
     var fadeOutSec by mutableStateOf(0f)
     var iconFallback by mutableStateOf(1) // for tracks with no library icon: 0 music note, 1 number, 2 letter
 
     fun loadOptions(ctx: Context) {
         val p = ctx.getSharedPreferences("yoto", 0)
-        evenVolume = p.getBoolean("opt_even", false)
+        evenVolume = p.getBoolean("opt_even", true)
         trimSilence = p.getBoolean("opt_trim", false)
         fadeOutSec = p.getFloat("opt_fade", 0f)
         iconFallback = p.getInt("opt_iconfb", 1)

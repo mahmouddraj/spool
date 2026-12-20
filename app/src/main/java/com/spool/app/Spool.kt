@@ -40,7 +40,6 @@ object SpoolState {
     var title by mutableStateOf("")           // blank = pick a name automatically
     var splitMode by mutableStateOf(0)        // 0 auto, 1 songs, 2 fixed length, 3 don't split
     var chunkMinutes by mutableStateOf(10f)
-    var normalize by mutableStateOf(true)
     var busy by mutableStateOf(false)
     var status by mutableStateOf("")
     var progress by mutableStateOf(0f)
@@ -283,8 +282,6 @@ class SpoolService : Service() {
                 runCatching { Yoto.playlistTracks(applicationContext, it.cardId).size }.getOrDefault(0)
             } ?: 0
             YotoIcons.autoAssign(y.files, numberOffset = offset)
-            y.evenVolume = s.normalize
-            y.saveOptions(applicationContext)
 
             // Hand over to the uploader, which keeps going on its own
             y.busy = true

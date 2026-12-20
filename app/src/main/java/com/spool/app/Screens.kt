@@ -1,0 +1,487 @@
+package com.spool.app
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// ---------- theme ----------
+
+private val SpoolColors = lightColorScheme(
+    primary = Color(0xFF3F3A74), onPrimary = Color.White,
+    primaryContainer = Color(0xFFE4E1FA), onPrimaryContainer = Color(0xFF1D1A47),
+    secondary = Color(0xFFC9531F), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFFFE0D2), onSecondaryContainer = Color(0xFF3A1200),
+    tertiary = Color(0xFF2F7773), onTertiary = Color.White,
+    background = Color(0xFFFBF8F3), onBackground = Color(0xFF1C1B1F),
+    surface = Color(0xFFFBF8F3), onSurface = Color(0xFF1C1B1F),
+    surfaceVariant = Color(0xFFEFEAE0), onSurfaceVariant = Color(0xFF4A463F),
+    outline = Color(0xFF8A8478), outlineVariant = Color(0xFFD6D0C4)
+)
+
+@Composable
+fun AppTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = SpoolColors, content = content)
+}
+
+/** A titled card that groups related controls. */
+@Composable
+fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) =
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun ProgressBlock(status: String, progress: Float, onCancel: () -> Unit) {
+    Section {
+        Text(status)
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+    }
+}
+
+@Composable
+private fun NeedYoto(goToSettings: () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Connect your Yoto account to get started.", color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Button(onClick = goToSettings) { Text("Connect in Settings") }
+        }
+    }
+}
+
+// ---------- update dialog ----------
+
+object UpdateUi {
+    var release by mutableStateOf<Updater.Release?>(null)
+    var progress by mutableStateOf<Int?>(null)
+    var error by mutableStateOf<String?>(null)
+    var note by mutableStateOf<String?>(null)
+}
+
+@Composable
+private fun UpdateDialog() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val u = UpdateUi
+    u.release?.let { r ->
+        AlertDialog(
+            onDismissRequest = { if (u.progress == null) u.release = null },
+            title = { Text("Update available") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(r.title.ifBlank { "A new version of Spool is ready." })
+                    u.progress?.let { Text("Downloading… $it%") }
+                    u.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = u.progress == null, onClick = {
+                    u.error = null
+                    u.progress = 0
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            val f = Updater.download(ctx, r) { u.progress = it }
+                            u.progress = null
+                            if (Updater.install(ctx, f)) u.release = null
+                            else u.error = "Allow installs from Spool, then tap Update again."
+                        } catch (e: Exception) {
+                            u.progress = null
+                            u.error = e.message ?: "Update failed"
+                        }
+                    }
+                }) { Text("Update") }
+            },
+            dismissButton = {
+                TextButton(enabled = u.progress == null, onClick = { u.release = null }) { Text("Later") }
+            }
+        )
+    }
+}
+
+// ---------- app shell ----------
+
+private val NAV = listOf("Spool" to "🎧", "Library" to "📚", "Tools" to "🛠", "Settings" to "⚙")
+private val TOOL_TITLES = listOf("Download music", "Split audio", "Upload files")
+
+@Composable
+fun Screen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    var tab by remember { mutableIntStateOf(0) }       // 0 Spool, 1 Library, 2 Tools, 3 Settings
+    var tool by remember { mutableStateOf<Int?>(null) } // inside Tools: 0 download, 1 split, 2 upload
+    fun openUpload() { tool = 2; tab = 2 }
+
+    LaunchedEffect(Unit) {
+        YotoState.loadOptions(ctx)
+        withContext(Dispatchers.IO) { try { UpdateUi.release = Updater.check(ctx) } catch (_: Exception) { } }
+    }
+    UpdateDialog()
+    LaunchedEffect(vm.pendingSpool) {
+        if (vm.pendingSpool) {
+            tab = 0
+            vm.pendingSpool = false
+        }
+    }
+    BackHandler(enabled = tab == 2 && tool != null) { tool = null }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            ctx.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            vm.chooseFolder(uri)
+        }
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NAV.forEachIndexed { i, (label, icon) ->
+                    NavigationBarItem(
+                        selected = tab == i,
+                        onClick = { if (i == 2 && tab == 2) tool = null; tab = i },
+                        icon = { Text(icon) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+    ) { inner ->
+        Column(Modifier.padding(inner).padding(horizontal = 16.dp)) {
+            val title = when (tab) {
+                0 -> "Spool it"
+                1 -> "Library"
+                2 -> tool?.let { TOOL_TITLES[it] } ?: "Tools"
+                else -> "Settings"
+            }
+            Row(Modifier.padding(top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (tab == 2 && tool != null) TextButton(onClick = { tool = null }) { Text("‹ Back") }
+                Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            }
+            when (tab) {
+                0 -> SpoolScreen(vm, goToSettings = { tab = 3 }, goToLibrary = { tab = 1 })
+                1 -> LibraryTab(vm, goToYoto = { openUpload() }, goToSettings = { tab = 3 })
+                2 -> when (tool) {
+                    0 -> DownloaderTab(vm, { folderPicker.launch(null) }, { openUpload() })
+                    1 -> ChapterTab(vm, { folderPicker.launch(null) }, { openUpload() })
+                    2 -> UploadTab(vm) { tab = 3 }
+                    else -> ToolsList { tool = it }
+                }
+                else -> SettingsScreen(vm)
+            }
+        }
+    }
+}
+
+// ---------- Spool (home) ----------
+
+@Composable
+private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary: () -> Unit) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val s = SpoolState
+    val y = YotoState
+    var showPick by remember { mutableStateOf(false) }
+    var showOptions by remember { mutableStateOf(false) }
+    val working = s.busy || y.busy
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+            s.fileUri = uri
+            s.fileName = displayName(ctx, uri)
+            s.link = ""
+        }
+    }
+    if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
+
+    val kind = when {
+        s.fileUri != null -> "File: ${s.fileName}"
+        s.link.isBlank() -> null
+        Regex("youtube\\.com|youtu\\.be").containsMatchIn(s.link) -> "YouTube video"
+        s.link.contains("spotify") && SpotifyScraper.parseLink(s.link) != null ->
+            "Spotify ${SpotifyScraper.parseLink(s.link)!!.first}"
+        else -> "That isn't a Spotify or YouTube link"
+    }
+    val splitName = listOf("Auto split", "Songs", "Every ${s.chunkMinutes.toInt()} min", "No split")[s.splitMode]
+
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!vm.yotoLoggedIn) NeedYoto(goToSettings)
+
+        Section("1. What to put on Yoto") {
+            OutlinedTextField(
+                value = s.link,
+                onValueChange = { s.link = it; if (it.isNotBlank()) s.fileUri = null },
+                label = { Text("Spotify or YouTube link") },
+                singleLine = true, enabled = !working,
+                trailingIcon = {
+                    TextButton(
+                        onClick = { clipboard.getText()?.text?.let { s.link = it; s.fileUri = null } },
+                        enabled = !working
+                    ) { Text("Paste") }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
+                enabled = !working, modifier = Modifier.fillMaxWidth()
+            ) { Text(if (s.fileUri == null) "Or choose an MP3 / M4B / M4A file" else "Change file", maxLines = 1) }
+            kind?.let {
+                Text(
+                    it, style = MaterialTheme.typography.labelLarge,
+                    color = if (it.startsWith("That")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
+
+        Section("2. Where it goes") {
+            val target = y.target
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = target == null, onClick = { y.target = null },
+                    enabled = !working, label = { Text("New playlist") }
+                )
+                FilterChip(
+                    selected = target != null, onClick = { showPick = true },
+                    enabled = !working, label = { Text(if (target == null) "Existing playlist" else "Existing: ${target.title}", maxLines = 1) }
+                )
+            }
+            if (target == null) {
+                OutlinedTextField(
+                    value = s.title, onValueChange = { s.title = it },
+                    label = { Text("Title (optional)") }, singleLine = true,
+                    enabled = !working, modifier = Modifier.fillMaxWidth()
+                )
+                Hint("Leave it blank and Spool names it after the playlist, video or file.")
+            } else {
+                Hint("New tracks are added to the end of this playlist.")
+            }
+        }
+
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { showOptions = !showOptions },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("3. Options", style = MaterialTheme.typography.titleMedium)
+                        Hint(splitName + if (y.evenVolume) " · even volume" else "")
+                    }
+                    Text(if (showOptions) "▴" else "▾", style = MaterialTheme.typography.titleMedium)
+                }
+                if (showOptions) {
+                    Text("Split into tracks", style = MaterialTheme.typography.labelLarge)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Auto", "Songs", "Fixed length", "Don't split").forEachIndexed { i, label ->
+                            FilterChip(
+                                selected = s.splitMode == i, onClick = { s.splitMode = i },
+                                enabled = !working, label = { Text(label) }
+                            )
+                        }
+                    }
+                    Hint(
+                        when (s.splitMode) {
+                            0 -> "Uses chapter markers if the file has them, otherwise listens for \"Chapter 3\" (English). Short audio stays whole."
+                            1 -> "Cuts a long recording into songs at the silences."
+                            2 -> "Cuts every ${s.chunkMinutes.toInt()} minutes."
+                            else -> "One track. Over 58 minutes is still cut up, because Yoto allows 60 per track."
+                        }
+                    )
+                    if (s.splitMode == 2) Slider(
+                        value = s.chunkMinutes, onValueChange = { s.chunkMinutes = it.toInt().toFloat() },
+                        valueRange = 1f..60f, steps = 58, enabled = !working
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Even out volume")
+                            Hint("More audio options are in Settings.")
+                        }
+                        Switch(
+                            checked = y.evenVolume,
+                            onCheckedChange = { y.evenVolume = it; y.saveOptions(ctx) },
+                            enabled = !working
+                        )
+                    }
+                }
+            }
+        }
+
+        when {
+            s.busy -> ProgressBlock(s.status, s.progress) { SpoolService.cancel(ctx) }
+            y.busy -> ProgressBlock(y.status, y.progress) { YotoService.cancel(ctx) }
+            else -> Button(
+                onClick = { SpoolService.start(ctx) },
+                enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+            ) { Text("Spool it", style = MaterialTheme.typography.titleMedium) }
+        }
+
+        s.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (!working) y.message?.let {
+            Card(
+                Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (y.success) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.errorContainer
+                )
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(it)
+                    if (y.success) TextButton(onClick = goToLibrary) { Text("View in Library") }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------- Tools ----------
+
+@Composable
+private fun ToolCard(title: String, text: String, onClick: () -> Unit) {
+    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Hint(text)
+            }
+            Text("›", style = MaterialTheme.typography.headlineSmall)
+        }
+    }
+}
+
+@Composable
+private fun ToolsList(open: (Int) -> Unit) {
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Hint("Do one step at a time. For the whole thing in one tap, use Spool.")
+        ToolCard("Download music", "Save songs from a Spotify or YouTube link to a folder on your phone.") { open(0) }
+        ToolCard("Split audio", "Cut an audiobook into chapters, a mix into songs, or any file into equal parts.") { open(1) }
+        val n = YotoState.files.size
+        ToolCard(
+            "Upload files",
+            if (n == 0) "Choose audio files and put them on a Yoto playlist." else "$n tracks waiting to upload."
+        ) { open(2) }
+    }
+}
+
+// ---------- Settings ----------
+
+@Composable
+private fun SettingsScreen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val y = YotoState
+
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Section("Yoto account") {
+            if (vm.yotoLoggedIn) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Connected", Modifier.weight(1f), color = MaterialTheme.colorScheme.tertiary)
+                    OutlinedButton(onClick = vm::yotoLogout) { Text("Log out") }
+                }
+            } else {
+                OutlinedTextField(
+                    value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
+                    label = { Text("Yoto client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
+                Hint("Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.")
+            }
+            vm.yotoNote?.let { Hint(it) }
+        }
+
+        Section("Audio") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Even out volume")
+                    Hint("Yoto matches loudness across tracks.")
+                }
+                Switch(checked = y.evenVolume, onCheckedChange = { y.evenVolume = it; y.saveOptions(ctx) })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Trim silence")
+                    Hint("Cuts quiet bits at the start and end. Slower.")
+                }
+                Switch(checked = y.trimSilence, onCheckedChange = { y.trimSilence = it; y.saveOptions(ctx) })
+            }
+            Text("Fade out")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0f to "Off", 2f to "2 s", 5f to "5 s").forEach { (v, label) ->
+                    FilterChip(
+                        selected = y.fadeOutSec == v,
+                        onClick = { y.fadeOutSec = v; y.saveOptions(ctx) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        Section("Icons") {
+            Text("When no picture fits a title")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Music note", "Number", "Letter").forEachIndexed { i, label ->
+                    FilterChip(
+                        selected = y.iconFallback == i,
+                        onClick = { y.iconFallback = i; y.saveOptions(ctx) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Hint("Spool matches icons to titles automatically. Numbers and letters are drawn as 16×16 pixel icons.")
+        }
+
+        Section("About") {
+            Text("Spool build ${Updater.installedCode(ctx)}")
+            OutlinedButton(onClick = {
+                UpdateUi.note = "Checking…"
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        val r = Updater.check(ctx)
+                        if (r != null) {
+                            UpdateUi.note = null
+                            UpdateUi.release = r
+                        } else {
+                            UpdateUi.note = "You're up to date."
+                        }
+                    } catch (e: Exception) {
+                        UpdateUi.note = "Couldn't check: ${e.message}"
+                    }
+                }
+            }) { Text("Check for updates") }
+            UpdateUi.note?.let { Hint(it) }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
