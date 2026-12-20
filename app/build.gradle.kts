@@ -40,5 +40,6 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.github.junkfood02.youtubedl-android:library:0.17.4")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.17.4")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.2")
 }

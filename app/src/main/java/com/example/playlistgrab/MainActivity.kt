@@ -75,6 +75,11 @@ private fun Screen(vm: MainViewModel) {
                 Text(if (vm.folder == null) "Choose download folder" else "Folder set (tap to change)")
             }
 
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Convert to MP3 with cover art", Modifier.weight(1f))
+                Switch(checked = vm.mp3, onCheckedChange = vm::setMp3, enabled = !vm.running)
+            }
+
             if (vm.running) {
                 Button(onClick = vm::cancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
             } else {

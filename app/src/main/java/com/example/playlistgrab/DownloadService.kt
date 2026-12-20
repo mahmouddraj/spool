@@ -55,6 +55,7 @@ class DownloadService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+    private var mp3 = true
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -75,6 +76,7 @@ class DownloadService : Service() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 )
                 val link = intent.getStringExtra("link").orEmpty()
+                mp3 = intent.getBooleanExtra("mp3", true)
                 val folder = Uri.parse(intent.getStringExtra("folder"))
                 job = scope.launch { runDownload(link, folder) }
             }
@@ -158,12 +160,12 @@ class DownloadService : Service() {
 
     private fun download(track: TrackInfo, root: DocumentFile) {
         val name = safeName("${track.artist} - ${track.title}")
-        if (root.findFile("$name.m4a") != null) return // already downloaded
-        save(AudioSource.fetch(applicationContext, track), name, root)
+        if (root.findFile("$name.${if (mp3) "mp3" else "m4a"}") != null) return // already downloaded
+        save(AudioSource.fetch(applicationContext, track, mp3), name, root)
     }
 
     private fun downloadUrl(row: TrackRow, url: String, root: DocumentFile) {
-        val tmp = AudioSource.fetchUrl(applicationContext, url)
+        val tmp = AudioSource.fetchUrl(applicationContext, url, mp3)
         val title = tmp.nameWithoutExtension
         row.track = TrackInfo(title, "YouTube")
         save(tmp, safeName(title), root)
@@ -173,6 +175,7 @@ class DownloadService : Service() {
         try {
             val ext = tmp.extension
             val mime = when (ext) {
+                "mp3" -> "audio/mpeg"
                 "m4a" -> "audio/mp4"
                 "webm" -> "audio/webm"
                 "opus" -> "audio/ogg"

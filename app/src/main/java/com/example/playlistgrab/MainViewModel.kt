@@ -17,6 +17,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var folder by mutableStateOf(prefs.getString("folder", null)?.let(Uri::parse))
         private set
 
+    var mp3 by mutableStateOf(prefs.getBoolean("mp3", true))
+        private set
+
+    fun setMp3(on: Boolean) {
+        mp3 = on
+        prefs.edit().putBoolean("mp3", on).apply()
+    }
+
     val playlistName get() = DownloadState.playlistName
     val message get() = DownloadState.message
     val running get() = DownloadState.running
@@ -40,6 +48,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .setAction(DownloadService.ACTION_START)
             .putExtra("link", link)
             .putExtra("folder", f.toString())
+            .putExtra("mp3", mp3)
         ContextCompat.startForegroundService(getApplication(), intent)
     }
 

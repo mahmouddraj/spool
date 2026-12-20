@@ -1,6 +1,7 @@
 package com.example.playlistgrab
 
 import android.content.Context
+import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import okhttp3.OkHttpClient
@@ -19,6 +20,7 @@ object AudioSource {
     fun init(ctx: Context) {
         if (ready) return
         YoutubeDL.getInstance().init(ctx)
+        FFmpeg.getInstance().init(ctx)
         ready = true
         // Pull the newest yt-dlp so YouTube changes don't break us
         try {
@@ -27,24 +29,45 @@ object AudioSource {
         }
     }
 
+    private val AUDIO_EXT = setOf("mp3", "m4a", "webm", "opus", "ogg")
+
+    /** Shell-style single quoting, because yt-dlp splits --postprocessor-args like a shell. */
+    private fun q(s: String) = "'" + s.replace("'", "'\"'\"'") + "'"
+
     /** Searches YouTube for a Spotify track. Caller deletes the file's parent folder when done. */
-    fun fetch(ctx: Context, track: TrackInfo): File =
-        run(ctx, "ytsearch1:${track.artist} ${track.title}", "audio.%(ext)s")
+    fun fetch(ctx: Context, track: TrackInfo, mp3: Boolean): File =
+        run(ctx, "ytsearch1:${track.artist} ${track.title}", "audio.%(ext)s", mp3, track)
 
     /** Downloads the audio of a YouTube link, named after the video title. */
-    fun fetchUrl(ctx: Context, url: String): File =
-        run(ctx, url, "%(title).150s.%(ext)s")
+    fun fetchUrl(ctx: Context, url: String, mp3: Boolean): File =
+        run(ctx, url, "%(title).150s.%(ext)s", mp3, null)
 
-    private fun run(ctx: Context, target: String, template: String): File {
+    private fun run(ctx: Context, target: String, template: String, mp3: Boolean, meta: TrackInfo?): File {
         init(ctx)
         val dir = File(ctx.cacheDir, "dl/${System.nanoTime()}").apply { mkdirs() }
         val req = YoutubeDLRequest(target)
         req.addOption("-f", "bestaudio[ext=m4a]/bestaudio")
         req.addOption("--no-playlist")
         req.addOption("--windows-filenames")
+        if (mp3) {
+            req.addOption("-x")
+            req.addOption("--audio-format", "mp3")
+            req.addOption("--audio-quality", "0")
+            req.addOption("--embed-thumbnail")
+            req.addOption("--convert-thumbnails", "jpg")
+            if (meta == null) {
+                req.addOption("--embed-metadata") // YouTube title/uploader
+            } else {
+                // Tag with Spotify's title and artist instead of the YouTube video's
+                req.addOption(
+                    "--postprocessor-args",
+                    "ExtractAudio:-metadata title=${q(meta.title)} -metadata artist=${q(meta.artist)}"
+                )
+            }
+        }
         req.addOption("-o", "${dir.absolutePath}/$template")
         YoutubeDL.getInstance().execute(req)
-        return dir.listFiles()?.firstOrNull { !it.name.endsWith(".part") }
+        return dir.listFiles()?.firstOrNull { it.extension in AUDIO_EXT }
             ?: error("No audio downloaded")
     }
 }
