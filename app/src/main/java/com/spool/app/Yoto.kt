@@ -365,8 +365,8 @@ object Yoto {
         for ((i, f) in files.withIndex()) {
             if (cancelled()) throw CancellationException("cancelled")
             onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
-            val key = uploadKey(f.uri)
-            val (sha, info) = cachedUpload(ctx, key) ?: run {
+            val upKey = uploadKey(f.uri)
+            val (sha, info) = cachedUpload(ctx, upKey) ?: run {
                 if (YotoState.trimSilence || YotoState.fadeOutSec > 0f) {
                     onStatus("Processing ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
                     val processed = AudioProcessor.process(
@@ -374,12 +374,12 @@ object Yoto {
                     )
                     try {
                         onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
-                        uploadAudio(ctx, Uri.fromFile(processed), key, "audio/mp4", processed.length(), cancelled)
+                        uploadAudio(ctx, Uri.fromFile(processed), upKey, "audio/mp4", processed.length(), cancelled)
                     } finally {
                         processed.delete()
                     }
                 } else {
-                    uploadAudio(ctx, f.uri, key, null, null, cancelled)
+                    uploadAudio(ctx, f.uri, upKey, null, null, cancelled)
                 }
             }
             var n = startIndex + i + 1
