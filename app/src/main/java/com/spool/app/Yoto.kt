@@ -33,6 +33,16 @@ class YotoFile(title: String, val uri: Uri) {
     var iconUrl by mutableStateOf<String?>(null) // for the preview
 }
 
+class YotoPlaylist(val cardId: String, val title: String, val coverUrl: String?, val updatedAt: String)
+class YotoTrackRow(val title: String, val iconUrl: String?, val seconds: Int)
+
+/** The user's existing MYO playlists, as listed by Yoto. */
+object YotoLibrary {
+    var playlists by mutableStateOf<List<YotoPlaylist>>(emptyList())
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+}
+
 /** State shared between YotoService (writes) and the UI (reads). */
 object YotoState {
     var title by mutableStateOf("")
@@ -199,6 +209,46 @@ object Yoto {
             Thread.sleep(1000)
         }
         error("Yoto took too long to process the audio")
+    }
+
+    /** The user's MYO playlists, newest first. */
+    fun myPlaylists(ctx: Context): List<YotoPlaylist> {
+        val cards = send(ctx, Request.Builder().url("$API/content/mine")).optJSONArray("cards")
+            ?: return emptyList()
+        return (0 until cards.length()).map {
+            val o = cards.getJSONObject(it)
+            YotoPlaylist(
+                cardId = o.optString("cardId"),
+                title = o.optString("title").ifBlank { "Untitled" },
+                coverUrl = o.optJSONObject("metadata")?.optJSONObject("cover")?.optString("imageL")
+                    ?.takeIf { u -> u.startsWith("http") },
+                updatedAt = o.optString("updatedAt")
+            )
+        }.sortedByDescending { it.updatedAt }
+    }
+
+    /** One row per chapter of a playlist. */
+    fun playlistTracks(ctx: Context, cardId: String): List<YotoTrackRow> {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).optJSONObject("card")
+            ?: return emptyList()
+        val chapters = card.optJSONObject("content")?.optJSONArray("chapters") ?: return emptyList()
+        return (0 until chapters.length()).map { i ->
+            val c = chapters.getJSONObject(i)
+            val tracks = c.optJSONArray("tracks")
+            var seconds = 0.0
+            var trackIcon: String? = null
+            if (tracks != null) for (j in 0 until tracks.length()) {
+                val t = tracks.getJSONObject(j)
+                seconds += t.optDouble("duration", 0.0)
+                if (trackIcon == null) trackIcon = t.optJSONObject("display")?.optString("icon16x16")
+            }
+            val icon = c.optJSONObject("display")?.optString("icon16x16") ?: trackIcon
+            YotoTrackRow(
+                title = c.optString("title").ifBlank { "Track ${i + 1}" },
+                iconUrl = icon?.takeIf { it.startsWith("http") },
+                seconds = seconds.toInt()
+            )
+        }
     }
 
     fun publicIcons(ctx: Context): String {
