@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -108,7 +109,7 @@ class DownloadService : Service() {
             }
             val total = s.rows.size
             for (row in s.rows.toList()) {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 row.status = Status.Downloading
                 notify(row.track.title, s.rows.count { it.status == Status.Done }, total)
                 try {
