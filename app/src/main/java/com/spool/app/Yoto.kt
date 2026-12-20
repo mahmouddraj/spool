@@ -31,10 +31,28 @@ class YotoFile(title: String, val uri: Uri) {
     var title by mutableStateOf(title)
     var iconId by mutableStateOf<String?>(null)  // Yoto media id of the 16x16 icon
     var iconUrl by mutableStateOf<String?>(null) // for the preview
+    var iconPng by mutableStateOf<ByteArray?>(null)        // a generated icon, uploaded with the playlist
+    var iconPreview by mutableStateOf<ImageBitmap?>(null)
+
+    fun setLibraryIcon(id: String, url: String?) {
+        iconId = id
+        iconUrl = url
+        iconPng = null
+        iconPreview = null
+    }
+
+    fun setGenerated(r: IconArt.Rendered) {
+        iconId = null
+        iconUrl = null
+        iconPng = r.png
+        iconPreview = r.preview
+    }
 }
 
 class YotoPlaylist(val cardId: String, val title: String, val coverUrl: String?, val updatedAt: String)
-class YotoTrackRow(val key: String, val title: String, val iconUrl: String?, val seconds: Int)
+class YotoTrackRow(
+    val key: String, val title: String, val iconUrl: String?, val seconds: Int, val hasIcon: Boolean = false
+)
 
 /** The user's existing MYO playlists, as listed by Yoto. */
 object YotoLibrary {
@@ -58,18 +76,20 @@ object YotoState {
     var evenVolume by mutableStateOf(false)
     var trimSilence by mutableStateOf(false)
     var fadeOutSec by mutableStateOf(0f)
+    var iconFallback by mutableStateOf(1) // for tracks with no library icon: 0 music note, 1 number, 2 letter
 
     fun loadOptions(ctx: Context) {
         val p = ctx.getSharedPreferences("yoto", 0)
         evenVolume = p.getBoolean("opt_even", false)
         trimSilence = p.getBoolean("opt_trim", false)
         fadeOutSec = p.getFloat("opt_fade", 0f)
+        iconFallback = p.getInt("opt_iconfb", 1)
     }
 
     fun saveOptions(ctx: Context) {
         ctx.getSharedPreferences("yoto", 0).edit()
             .putBoolean("opt_even", evenVolume).putBoolean("opt_trim", trimSilence)
-            .putFloat("opt_fade", fadeOutSec).apply()
+            .putFloat("opt_fade", fadeOutSec).putInt("opt_iconfb", iconFallback).apply()
     }
 
     var coverBytes: ByteArray? = null
@@ -331,7 +351,8 @@ object Yoto {
                     iconRef.startsWith("yoto:#") -> YotoIcons.urlFor(iconRef.removePrefix("yoto:#"))
                     else -> null
                 },
-                seconds = seconds.toInt()
+                seconds = seconds.toInt(),
+                hasIcon = iconRef != null
             )
         }
     }
@@ -355,6 +376,15 @@ object Yoto {
         ).getJSONObject("displayIcon")
         return icon.getString("mediaId") to icon.optString("url")
     }
+
+    private val generatedIcons = HashMap<String, Pair<String, String>>()
+
+    /** Uploads a generated icon once per distinct picture. */
+    @Synchronized
+    fun uploadGeneratedIcon(ctx: Context, png: ByteArray, name: String): Pair<String, String> =
+        generatedIcons.getOrPut(Base64.encodeToString(png, Base64.NO_WRAP)) {
+            uploadIcon(ctx, png, "image/png", "spool-" + name.take(20).filter { it.isLetterOrDigit() })
+        }
 
     /** Uploads cover art; Yoto resizes it to cover dimensions. Returns the media URL. */
     fun uploadCover(ctx: Context, bytes: ByteArray, mime: String): String {
@@ -406,6 +436,12 @@ object Yoto {
                 .put("overlayLabel", "$n")
             for (k in listOf("duration", "fileSize", "channels", "format")) info.opt(k)?.let { track.put(k, it) }
             val chapter = JSONObject().put("key", key).put("title", f.title).put("overlayLabel", "$n")
+            f.iconPng?.let { png ->
+                if (f.iconId == null) {
+                    val (id, url) = uploadGeneratedIcon(ctx, png, f.title)
+                    f.setLibraryIcon(id, url)
+                }
+            }
             f.iconId?.let {
                 track.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
                 chapter.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
@@ -593,6 +629,36 @@ object Yoto {
             val tracks = c.optJSONArray("tracks")
             if (tracks != null && tracks.length() == 1) tracks.getJSONObject(0).put("title", title)
         }
+
+    /** Sets the icon of several tracks in one save. Map of chapter key to icon media id. */
+    fun setChapterIcons(ctx: Context, cardId: String, iconByKey: Map<String, String>) =
+        editCard(ctx, cardId) { _, content ->
+            for (c in chapterList(content)) {
+                val id = iconByKey[c.optString("key")] ?: continue
+                val ref = "yoto:#$id"
+                setIcon(c, ref)
+                val tracks = c.optJSONArray("tracks")
+                if (tracks != null) for (j in 0 until tracks.length()) setIcon(tracks.getJSONObject(j), ref)
+            }
+        }
+
+    /** Picks icons for tracks of an existing playlist, uploading any generated ones. */
+    fun autoIcons(ctx: Context, cardId: String, tracks: List<YotoTrackRow>, onlyMissing: Boolean): Int {
+        YotoIcons.load(ctx)
+        val used = HashMap<String, Int>()
+        val chosen = HashMap<String, String>()
+        for ((i, t) in tracks.withIndex()) {
+            if (onlyMissing && t.hasIcon) continue
+            when (val p = YotoIcons.pickOne(t.title, i, 0, YotoState.iconFallback, used)) {
+                is IconPick.Library -> chosen[t.key] = p.icon.mediaId
+                is IconPick.Generated -> chosen[t.key] =
+                    uploadGeneratedIcon(ctx, IconArt.render(p.text, p.seed).png, t.title).first
+                null -> {}
+            }
+        }
+        if (chosen.isNotEmpty()) setChapterIcons(ctx, cardId, chosen)
+        return chosen.size
+    }
 
     fun setChapterIcon(ctx: Context, cardId: String, chapterKey: String, iconMediaId: String) =
         editCard(ctx, cardId) { _, content ->

@@ -279,7 +279,10 @@ class SpoolService : Service() {
                     ImageCache.embeddedArt(applicationContext, u)?.let { runCatching { y.setCover(it, "image/jpeg") } }
                 }
             }
-            YotoIcons.autoAssign(y.files)
+            val offset = y.target?.let {
+                runCatching { Yoto.playlistTracks(applicationContext, it.cardId).size }.getOrDefault(0)
+            } ?: 0
+            YotoIcons.autoAssign(y.files, numberOffset = offset)
             y.evenVolume = s.normalize
             y.saveOptions(applicationContext)
 

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -577,7 +578,6 @@ private fun YotoTab(vm: MainViewModel) {
             }
         }
     }
-    LaunchedEffect(YotoIcons.icons.size, y.files.size) { YotoIcons.autoAssign(y.files) }
 
     val tgt = y.target
     var existing by remember { mutableStateOf<List<YotoTrackRow>>(emptyList()) }
@@ -593,12 +593,15 @@ private fun YotoTab(vm: MainViewModel) {
             runCatching { YotoChecks.warnings(ctx, y.files.toList(), existing) }.getOrDefault(emptyList())
         }
     }
+    LaunchedEffect(YotoIcons.icons.size, y.files.size, existing.size) {
+        YotoIcons.autoAssign(y.files, numberOffset = existing.size)
+    }
     fun norm(t: String) = t.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
     val existingNames = existing.map { norm(it.title) }.toSet()
     val dupes = y.files.filter { norm(it.title) in existingNames }
 
     iconTarget?.let { f ->
-        IconPickerDialog(f.title, { id, url -> f.iconId = id; f.iconUrl = url }) { iconTarget = null }
+        IconPickerDialog(f.title, { id, url -> f.setLibraryIcon(id, url) }) { iconTarget = null }
     }
     if (showAlbums) AlbumDialog(y.title, { b -> y.setCover(b, "image/jpeg") }) { showAlbums = false }
     if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
@@ -743,6 +746,16 @@ private fun YotoTab(vm: MainViewModel) {
                             )
                         }
                     }
+                    Text("Icon when no picture fits the title", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Music note", "Number", "Letter").forEachIndexed { i, label ->
+                            FilterChip(
+                                selected = y.iconFallback == i,
+                                onClick = { y.iconFallback = i; y.saveOptions(ctx) },
+                                enabled = !y.busy, label = { Text(label) }
+                            )
+                        }
+                    }
                     if (y.trimSilence || y.fadeOutSec > 0f) {
                         Text(
                             "Trim and fade re-encode each track before upload, so it takes longer.",
@@ -797,7 +810,7 @@ private fun YotoTab(vm: MainViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Tap an icon to change it", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                             TextButton(
-                                onClick = { YotoIcons.autoAssign(y.files, overwrite = true) },
+                                onClick = { YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = existing.size) },
                                 enabled = !y.busy && YotoIcons.icons.isNotEmpty()
                             ) { Text("Re-match icons") }
                         }
@@ -808,7 +821,11 @@ private fun YotoTab(vm: MainViewModel) {
             items(y.files.toList()) { f ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).clickable(enabled = !y.busy) { iconTarget = f }) {
-                        RemoteImage(f.iconUrl, 40.dp, crisp = true)
+                        val pv = f.iconPreview
+                        if (pv != null) Image(
+                            bitmap = pv, contentDescription = null,
+                            modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
+                        ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
                     }
                     Spacer(Modifier.width(8.dp))
                     OutlinedTextField(
@@ -862,6 +879,27 @@ private fun IconPickerDialog(initialQuery: String, onPicked: (String, String) ->
                     onClick = { upload.launch(arrayOf("image/*")) },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Use my own image") }
+                var glyph by remember {
+                    mutableStateOf(initialQuery.dropWhile { !it.isLetterOrDigit() }.take(1).uppercase())
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = glyph, onValueChange = { glyph = it.take(3) },
+                        label = { Text("Letter or number") }, singleLine = true, modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                val r = IconArt.render(glyph, glyph.firstOrNull()?.code ?: 0)
+                                val (id, url) = Yoto.uploadGeneratedIcon(ctx, r.png, glyph)
+                                onPicked(id, url)
+                                withContext(Dispatchers.Main) { onDismiss() }
+                            } catch (e: Exception) {
+                                note = e.message
+                            }
+                        }
+                    }, enabled = glyph.isNotBlank()) { Text("Make") }
+                }
                 note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 LazyVerticalGrid(GridCells.Fixed(4), Modifier.height(320.dp)) {
                     gridItems(results) { ic ->
@@ -1040,6 +1078,7 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> 
     var showAlbums by remember { mutableStateOf(false) }
     var coverMenu by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
+    var askAutoIcons by remember { mutableStateOf(false) }
 
     /** Runs a change on Yoto in the background, then reloads the track list. */
     fun edit(listChanged: Boolean = false, block: () -> Unit) {
@@ -1094,6 +1133,33 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> 
                 }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } }
+        )
+    }
+    if (askAutoIcons) {
+        AlertDialog(
+            onDismissRequest = { askAutoIcons = false },
+            title = { Text("Pick icons automatically?") },
+            text = {
+                Text(
+                    "Spool matches each track's title to a Yoto icon, and draws a number or letter icon " +
+                        "when nothing fits. \"Replace all\" overwrites icons you chose yourself."
+                )
+            },
+            confirmButton = {
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = {
+                        askAutoIcons = false
+                        val list = tracks.orEmpty()
+                        edit { Yoto.autoIcons(ctx, p.cardId, list, onlyMissing = true) }
+                    }) { Text("Only tracks without an icon") }
+                    TextButton(onClick = {
+                        askAutoIcons = false
+                        val list = tracks.orEmpty()
+                        edit { Yoto.autoIcons(ctx, p.cardId, list, onlyMissing = false) }
+                    }) { Text("Replace all") }
+                    TextButton(onClick = { askAutoIcons = false }) { Text("Cancel") }
+                }
+            }
         )
     }
     renameTrack?.let { t ->
@@ -1202,6 +1268,10 @@ private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> 
 
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onAdd, enabled = !working) { Text("Add tracks") }
+                    TextButton(
+                        onClick = { askAutoIcons = true },
+                        enabled = !working && !tracks.isNullOrEmpty()
+                    ) { Text("Auto icons") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
