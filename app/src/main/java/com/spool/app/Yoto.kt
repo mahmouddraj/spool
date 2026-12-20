@@ -86,7 +86,7 @@ object Yoto {
     private const val AUTH = "https://login.yotoplay.com"
     private const val API = "https://api.yotoplay.com"
     const val REDIRECT = "spool://callback"
-    private const val SCOPE = "user:content:manage offline_access"
+    private const val SCOPE = "user:content:manage user:content:view offline_access"
 
     private val longClient: OkHttpClient by lazy {
         httpClient.newBuilder()
