@@ -52,6 +52,7 @@ object YotoState {
     var progress by mutableStateOf(0f)
     var message by mutableStateOf<String?>(null)
     var success by mutableStateOf(false)
+    var target by mutableStateOf<YotoPlaylist?>(null) // existing playlist to add to, or null for a new one
 
     var coverBytes: ByteArray? = null
     var coverMime = "image/jpeg"
@@ -279,6 +280,49 @@ object Yoto {
         ).getJSONObject("coverImage").getString("mediaUrl")
     }
 
+    private class Built(val chapters: List<JSONObject>, val duration: Double, val size: Long)
+
+    /** Uploads each file and builds one chapter per track, numbered after [startIndex]. */
+    private fun buildChapters(
+        ctx: Context, files: List<YotoFile>, startIndex: Int, usedKeys: MutableSet<String>,
+        cancelled: () -> Boolean, onStatus: (String, Float) -> Unit
+    ): Built {
+        val out = ArrayList<JSONObject>()
+        var totalDuration = 0.0
+        var totalSize = 0L
+        for ((i, f) in files.withIndex()) {
+            if (cancelled()) throw CancellationException("cancelled")
+            onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
+            val (sha, info) = uploadAudio(ctx, f.uri, cancelled)
+            var n = startIndex + i + 1
+            while ("%02d".format(n) in usedKeys) n++
+            val key = "%02d".format(n)
+            usedKeys.add(key)
+            val track = JSONObject()
+                .put("key", "01")
+                .put("title", f.title)
+                .put("trackUrl", "yoto:#$sha")
+                .put("type", "audio")
+                .put("overlayLabel", "$n")
+            for (k in listOf("duration", "fileSize", "channels", "format")) info.opt(k)?.let { track.put(k, it) }
+            val chapter = JSONObject().put("key", key).put("title", f.title).put("overlayLabel", "$n")
+            f.iconId?.let {
+                track.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
+                chapter.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
+            }
+            out.add(chapter.put("tracks", JSONArray().put(track)))
+            totalDuration += info.optDouble("duration", 0.0)
+            totalSize += info.optLong("fileSize", 0)
+        }
+        return Built(out, totalDuration, totalSize)
+    }
+
+    private fun postContent(ctx: Context, content: JSONObject): JSONObject = send(
+        ctx,
+        Request.Builder().url("$API/content")
+            .post(content.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+    )
+
     /** Uploads each file as its own track and creates the playlist. Returns Yoto's card id if given. */
     fun uploadPlaylist(
         ctx: Context, title: String, files: List<YotoFile>,
@@ -290,50 +334,48 @@ object Yoto {
             onStatus("Uploading cover art…", 0f)
             coverUrl = uploadCover(ctx, cover, coverMime)
         }
-        val chapters = JSONArray()
-        var totalDuration = 0.0
-        var totalSize = 0L
-        for ((i, f) in files.withIndex()) {
-            if (cancelled()) throw CancellationException("cancelled")
-            onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
-            val (sha, info) = uploadAudio(ctx, f.uri, cancelled)
-            val track = JSONObject()
-                .put("key", "01")
-                .put("title", f.title)
-                .put("trackUrl", "yoto:#$sha")
-                .put("type", "audio")
-                .put("overlayLabel", "${i + 1}")
-            for (k in listOf("duration", "fileSize", "channels", "format")) info.opt(k)?.let { track.put(k, it) }
-            val chapter = JSONObject()
-                .put("key", "%02d".format(i + 1))
-                .put("title", f.title)
-                .put("overlayLabel", "${i + 1}")
-            f.iconId?.let {
-                val display = JSONObject().put("icon16x16", "yoto:#$it")
-                track.put("display", display)
-                chapter.put("display", JSONObject().put("icon16x16", "yoto:#$it"))
-            }
-            chapters.put(chapter.put("tracks", JSONArray().put(track)))
-            totalDuration += info.optDouble("duration", 0.0)
-            totalSize += info.optLong("fileSize", 0)
-        }
+        val built = buildChapters(ctx, files, 0, mutableSetOf(), cancelled, onStatus)
         onStatus("Creating playlist…", 1f)
         val metadata = JSONObject().put(
             "media", JSONObject()
-                .put("duration", totalDuration)
-                .put("fileSize", totalSize)
-                .put("readableFileSize", Math.round(totalSize / 1048576.0 * 10) / 10.0)
+                .put("duration", built.duration)
+                .put("fileSize", built.size)
+                .put("readableFileSize", Math.round(built.size / 1048576.0 * 10) / 10.0)
         )
         coverUrl?.let { metadata.put("cover", JSONObject().put("imageL", it)) }
         val content = JSONObject()
             .put("title", title)
-            .put("content", JSONObject().put("chapters", chapters))
+            .put("content", JSONObject().put("chapters", JSONArray(built.chapters)))
             .put("metadata", metadata)
-        val resp = send(
-            ctx,
-            Request.Builder().url("$API/content")
-                .post(content.toString().toRequestBody("application/json".toMediaTypeOrNull()))
-        )
-        return resp.optJSONObject("card")?.optString("cardId")
+        return postContent(ctx, content).optJSONObject("card")?.optString("cardId")
+    }
+
+    /** Adds the files as new tracks at the end of an existing playlist. */
+    fun appendTracks(
+        ctx: Context, cardId: String, files: List<YotoFile>,
+        cancelled: () -> Boolean, onStatus: (String, Float) -> Unit
+    ) {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).getJSONObject("card")
+        val content = card.getJSONObject("content")
+        val chapters = content.optJSONArray("chapters") ?: JSONArray().also { content.put("chapters", it) }
+        val used = (0 until chapters.length()).map { chapters.getJSONObject(it).optString("key") }.toMutableSet()
+
+        val built = buildChapters(ctx, files, chapters.length(), used, cancelled, onStatus)
+        built.chapters.forEach { chapters.put(it) }
+
+        val metadata = card.optJSONObject("metadata") ?: JSONObject().also { card.put("metadata", it) }
+        val media = metadata.optJSONObject("media") ?: JSONObject().also { metadata.put("media", it) }
+        val size = media.optLong("fileSize", 0) + built.size
+        media.put("duration", media.optDouble("duration", 0.0) + built.duration)
+        media.put("fileSize", size)
+        media.put("readableFileSize", Math.round(size / 1048576.0 * 10) / 10.0)
+
+        onStatus("Saving playlist…", 1f)
+        // Send back only the fields Yoto accepts when updating
+        val body = JSONObject()
+        for (k in listOf("cardId", "title", "deleted", "createdAt", "updatedAt", "content", "metadata")) {
+            if (card.has(k)) body.put(k, card.get(k))
+        }
+        postContent(ctx, body)
     }
 }

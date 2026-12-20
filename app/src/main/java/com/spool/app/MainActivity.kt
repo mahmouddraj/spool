@@ -102,7 +102,7 @@ private fun Screen(vm: MainViewModel) {
                 0 -> DownloaderTab(vm) { picker.launch(null) }
                 1 -> ChapterTab(vm) { picker.launch(null) }
                 2 -> YotoTab(vm)
-                else -> LibraryTab(vm)
+                else -> LibraryTab(vm) { tab = 2 }
             }
         }
     }
@@ -282,6 +282,7 @@ private fun YotoTab(vm: MainViewModel) {
     val y = YotoState
     var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
     var showAlbums by remember { mutableStateOf(false) }
+    var showPick by remember { mutableStateOf(false) }
     var coverNote by remember { mutableStateOf<String?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -316,6 +317,7 @@ private fun YotoTab(vm: MainViewModel) {
 
     iconTarget?.let { IconPickerDialog(it) { iconTarget = null } }
     if (showAlbums) AlbumDialog(y.title) { showAlbums = false }
+    if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
 
     fun autoCoverFrom(files: List<YotoFile>) {
         if (y.coverBytes == null && files.isNotEmpty()) scope.launch(Dispatchers.IO) {
@@ -350,7 +352,19 @@ private fun YotoTab(vm: MainViewModel) {
                         TextButton(onClick = vm::yotoLogout) { Text("Log out") }
                     }
                     vm.yotoNote?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                    OutlinedTextField(
+                    val target = y.target
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (target == null) "Creating a new playlist" else "Adding to: ${target.title}",
+                            Modifier.weight(1f)
+                        )
+                        if (target == null) {
+                            TextButton(onClick = { showPick = true }, enabled = !y.busy) { Text("Add to existing") }
+                        } else {
+                            TextButton(onClick = { y.target = null }, enabled = !y.busy) { Text("New instead") }
+                        }
+                    }
+                    if (target == null) OutlinedTextField(
                         value = y.title, onValueChange = { y.title = it },
                         label = { Text("Playlist title") }, singleLine = true,
                         enabled = !y.busy, modifier = Modifier.fillMaxWidth()
@@ -382,8 +396,8 @@ private fun YotoTab(vm: MainViewModel) {
                 }
             }
 
-            // ---- cover art ----
-            item {
+            // ---- cover art (new playlists only) ----
+            if (y.target == null) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Cover art", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -433,7 +447,7 @@ private fun YotoTab(vm: MainViewModel) {
                             onClick = { YotoService.upload(ctx) },
                             enabled = y.files.isNotEmpty(),
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("Upload ${y.files.size} tracks to Yoto") }
+                        ) { Text(if (y.target == null) "Upload ${y.files.size} tracks to Yoto" else "Add ${y.files.size} tracks to playlist") }
                     }
                     y.message?.let {
                         Text(
@@ -588,7 +602,7 @@ private fun AlbumDialog(initial: String, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun LibraryTab(vm: MainViewModel) {
+private fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val lib = YotoLibrary
@@ -611,7 +625,13 @@ private fun LibraryTab(vm: MainViewModel) {
         if (vm.yotoLoggedIn && lib.playlists.isEmpty()) refresh()
     }
 
-    open?.let { PlaylistDialog(it) { open = null } }
+    open?.let { p ->
+        PlaylistDialog(p, onAdd = {
+            YotoState.target = p
+            open = null
+            goToYoto()
+        }) { open = null }
+    }
 
     if (!vm.yotoLoggedIn) {
         Text("Log in on the Yoto tab to see your playlists.")
@@ -648,7 +668,7 @@ private fun LibraryTab(vm: MainViewModel) {
 }
 
 @Composable
-private fun PlaylistDialog(p: YotoPlaylist, onDismiss: () -> Unit) {
+private fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var tracks by remember { mutableStateOf<List<YotoTrackRow>?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
@@ -664,6 +684,7 @@ private fun PlaylistDialog(p: YotoPlaylist, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = onAdd) { Text("Add tracks") } },
         title = { Text(p.title, maxLines = 2) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -684,6 +705,40 @@ private fun PlaylistDialog(p: YotoPlaylist, onDismiss: () -> Unit) {
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun PickPlaylistDialog(onPick: (YotoPlaylist) -> Unit, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val lib = YotoLibrary
+    LaunchedEffect(Unit) {
+        if (lib.playlists.isEmpty()) withContext(Dispatchers.IO) {
+            try { lib.playlists = Yoto.myPlaylists(ctx) } catch (e: Exception) { lib.error = e.message }
+        }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        title = { Text("Add to which playlist?") },
+        text = {
+            Column {
+                lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (lib.playlists.isEmpty() && lib.error == null) Text("Loading…")
+                LazyColumn(Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(lib.playlists) { p ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { onPick(p) }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RemoteImage(p.coverUrl, 48.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(p.title, maxLines = 2)
                         }
                     }
                 }

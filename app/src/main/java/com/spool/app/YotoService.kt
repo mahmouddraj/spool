@@ -85,22 +85,33 @@ class YotoService : Service() {
             .apply { acquire(6 * 60 * 60 * 1000L) }
         var finalText: String
         try {
+            val target = y.target
             val title = y.title.trim().ifEmpty { "My playlist" }
             val files = y.files.toList()
             if (files.isEmpty()) error("Add some audio first")
-            Yoto.uploadPlaylist(
-                applicationContext, title, files, y.coverBytes, y.coverMime, { !self.isActive }
-            ) { text, p ->
+            val report = { text: String, p: Float ->
                 y.status = text
                 y.progress = p
                 tick(text)
             }
-            y.files.clear()
-            y.clearCover()
-            y.success = true
-            y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +
-                "and tap Link to a MYO card."
-            finalText = "Playlist \"$title\" is on Yoto"
+            if (target != null) {
+                Yoto.appendTracks(applicationContext, target.cardId, files, { !self.isActive }, report)
+                y.files.clear()
+                y.success = true
+                y.message = "Added ${files.size} tracks to \"${target.title}\". They'll appear in the " +
+                    "Yoto app and on the card after it syncs."
+                finalText = "Added ${files.size} tracks to \"${target.title}\""
+            } else {
+                Yoto.uploadPlaylist(
+                    applicationContext, title, files, y.coverBytes, y.coverMime, { !self.isActive }, report
+                )
+                y.files.clear()
+                y.clearCover()
+                y.success = true
+                y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +
+                    "and tap Link to a MYO card."
+                finalText = "Playlist \"$title\" is on Yoto"
+            }
         } catch (e: CancellationException) {
             y.message = "Cancelled"
             finalText = "Cancelled"
