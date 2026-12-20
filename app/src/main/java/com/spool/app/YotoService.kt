@@ -97,6 +97,7 @@ class YotoService : Service() {
             if (target != null) {
                 Yoto.appendTracks(applicationContext, target.cardId, files, { !self.isActive }, report)
                 y.files.clear()
+                Yoto.clearUploadCache(applicationContext)
                 y.success = true
                 y.message = "Added ${files.size} tracks to \"${target.title}\". They'll appear in the " +
                     "Yoto app and on the card after it syncs."
@@ -106,6 +107,7 @@ class YotoService : Service() {
                     applicationContext, title, files, y.coverBytes, y.coverMime, { !self.isActive }, report
                 )
                 y.files.clear()
+                Yoto.clearUploadCache(applicationContext)
                 y.clearCover()
                 y.success = true
                 y.message = "Created \"$title\" on Yoto. In the Yoto app, open My Library, then Playlists, " +
@@ -116,8 +118,11 @@ class YotoService : Service() {
             y.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
-            y.message = e.message ?: "Something went wrong"
-            finalText = y.message!!
+            val hint = if (y.files.isNotEmpty()) {
+                "\n\nTap the upload button again to retry. Tracks that already uploaded are skipped."
+            } else ""
+            y.message = (e.message ?: "Something went wrong") + hint
+            finalText = e.message ?: "Something went wrong"
         } finally {
             y.busy = false
             wakeLock?.let { if (it.isHeld) it.release() }

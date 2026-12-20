@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
@@ -44,6 +45,8 @@ object SplitState {
     var message by mutableStateOf<String?>(null)
     var splitDone by mutableStateOf(false)
     var songMode by mutableStateOf(false)
+    var chunkMode by mutableStateOf(false)
+    var chunkMinutes by mutableStateOf(10f)
     var minSilenceSec by mutableStateOf(1.5f)
     var durationUs = 0L
     var cachedRms: FloatArray? = null // so re-searching with other settings skips the slow scan
@@ -98,7 +101,8 @@ class SplitService : Service() {
                 )
                 val action = intent.action
                 job = scope.launch {
-                    if (action == ACTION_ANALYZE) analyze(Uri.parse(intent.getStringExtra("uri")))
+                    if (action == ACTION_ANALYZE && SplitState.chunkMode) analyzeChunks(Uri.parse(intent.getStringExtra("uri")))
+                    else if (action == ACTION_ANALYZE) analyze(Uri.parse(intent.getStringExtra("uri")))
                     else split(Uri.parse(intent.getStringExtra("folder")))
                 }
             }
@@ -109,6 +113,48 @@ class SplitService : Service() {
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
+    }
+
+    // ---- fixed-length parts ----
+
+    private fun durationOf(uri: Uri): Long {
+        val r = MediaMetadataRetriever()
+        try {
+            r.setDataSource(applicationContext, uri)
+            return (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    private fun analyzeChunks(uri: Uri) {
+        val s = SplitState
+        begin()
+        s.chapters.clear()
+        s.splitDone = false
+        var finalText = "Done"
+        try {
+            val dur = durationOf(uri)
+            if (dur <= 0) error("Couldn't read the length of that file")
+            s.durationUs = dur
+            val minutes = s.chunkMinutes.toInt().coerceAtLeast(1)
+            val chunk = minutes * 60_000_000L
+            var n = ((dur + chunk - 1) / chunk).toInt()
+            // A tiny leftover piece joins the previous part instead of becoming its own track
+            if (n > 1 && dur - (n - 1) * chunk < chunk / 4) n--
+            if (n < 2) {
+                s.message = "That file is shorter than $minutes minutes, so there is nothing to cut. Choose a shorter length."
+                finalText = "Nothing to split"
+            } else {
+                for (i in 0 until n) s.chapters.add(ChapterRow(i * chunk, "Part ${i + 1}"))
+                finalText = "Ready: $n parts of about $minutes minutes"
+            }
+        } catch (e: Throwable) {
+            s.message = e.message ?: "Something went wrong"
+            finalText = s.message!!
+        } finally {
+            end(finalText)
+        }
     }
 
     // ---- step 1: find chapters ----

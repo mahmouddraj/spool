@@ -54,6 +54,24 @@ object YotoState {
     var success by mutableStateOf(false)
     var target by mutableStateOf<YotoPlaylist?>(null) // existing playlist to add to, or null for a new one
 
+    // Audio options applied when uploading
+    var evenVolume by mutableStateOf(false)
+    var trimSilence by mutableStateOf(false)
+    var fadeOutSec by mutableStateOf(0f)
+
+    fun loadOptions(ctx: Context) {
+        val p = ctx.getSharedPreferences("yoto", 0)
+        evenVolume = p.getBoolean("opt_even", false)
+        trimSilence = p.getBoolean("opt_trim", false)
+        fadeOutSec = p.getFloat("opt_fade", 0f)
+    }
+
+    fun saveOptions(ctx: Context) {
+        ctx.getSharedPreferences("yoto", 0).edit()
+            .putBoolean("opt_even", evenVolume).putBoolean("opt_trim", trimSilence)
+            .putFloat("opt_fade", fadeOutSec).apply()
+    }
+
     var coverBytes: ByteArray? = null
     var coverMime = "image/jpeg"
     var coverPreview by mutableStateOf<ImageBitmap?>(null)
@@ -188,21 +206,68 @@ object Yoto {
         }
     }
 
-    private fun uploadAudio(ctx: Context, uri: Uri, cancelled: () -> Boolean): Pair<String, JSONObject> {
+    private fun uploadKey(uri: Uri) =
+        "$uri|${YotoState.evenVolume}|${YotoState.trimSilence}|${YotoState.fadeOutSec}"
+
+    private fun uploads(ctx: Context) = ctx.getSharedPreferences("yoto_uploads", 0)
+
+    /** Forget finished uploads (called once a playlist is saved). */
+    fun clearUploadCache(ctx: Context) = uploads(ctx).edit().clear().apply()
+
+    private fun cachedUpload(ctx: Context, key: String): Pair<String, JSONObject>? {
+        val s = uploads(ctx).getString(key, null) ?: return null
+        return try {
+            val j = JSONObject(s)
+            j.getString("sha") to j.getJSONObject("info")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Uploads one file, retrying on network trouble, and remembers the result so a retry can skip it. */
+    private fun uploadAudio(
+        ctx: Context, uri: Uri, key: String, type: String?, length: Long?, cancelled: () -> Boolean
+    ): Pair<String, JSONObject> {
+        var last: Exception? = null
+        for (attempt in 0 until 3) {
+            if (cancelled()) throw CancellationException("cancelled")
+            try {
+                val r = uploadAudioOnce(ctx, uri, type, length, cancelled)
+                uploads(ctx).edit()
+                    .putString(key, JSONObject().put("sha", r.first).put("info", r.second).toString())
+                    .apply()
+                return r
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                last = e
+            } catch (e: IllegalStateException) {
+                // Only server-side (5xx) errors are worth retrying
+                if (!Regex("\\b5\\d\\d\\b").containsMatchIn(e.message.orEmpty())) throw e
+                last = e
+            }
+            Thread.sleep(2000L * (attempt + 1))
+        }
+        throw last ?: IllegalStateException("Upload failed")
+    }
+
+    private fun uploadAudioOnce(
+        ctx: Context, uri: Uri, type: String?, length: Long?, cancelled: () -> Boolean
+    ): Pair<String, JSONObject> {
         val up = send(ctx, Request.Builder().url("$API/media/transcode/audio/uploadUrl")).getJSONObject("upload")
         val url = up.getString("uploadUrl")
         val id = up.getString("uploadId")
-        val type = ctx.contentResolver.getType(uri) ?: "audio/mpeg"
-        val len = DocumentFile.fromSingleUri(ctx, uri)?.length() ?: -1L
+        val mime = type ?: ctx.contentResolver.getType(uri) ?: "audio/mpeg"
+        val len = length ?: (DocumentFile.fromSingleUri(ctx, uri)?.length() ?: -1L)
 
-        longClient.newCall(Request.Builder().url(url).put(UriBody(ctx, uri, type, len)).build())
+        longClient.newCall(Request.Builder().url(url).put(UriBody(ctx, uri, mime, len)).build())
             .execute().use { r ->
                 if (!r.isSuccessful) error("Upload to Yoto failed (HTTP ${r.code})")
             }
 
         repeat(300) { // up to about 5 minutes
             if (cancelled()) throw CancellationException("cancelled")
-            val t = send(ctx, Request.Builder().url("$API/media/upload/$id/transcoded?loudnorm=false"))
+            val t = send(ctx, Request.Builder().url("$API/media/upload/$id/transcoded?loudnorm=${YotoState.evenVolume}"))
                 .optJSONObject("transcode")
             if (t != null && !t.isNull("transcodedSha256")) {
                 return t.getString("transcodedSha256") to t.getJSONObject("transcodedInfo")
@@ -243,11 +308,17 @@ object Yoto {
                 seconds += t.optDouble("duration", 0.0)
                 if (trackIcon == null) trackIcon = t.optJSONObject("display")?.optString("icon16x16")
             }
-            val icon = c.optJSONObject("display")?.optString("icon16x16") ?: trackIcon
+            val iconRef = c.optJSONObject("display")?.optString("icon16x16")?.takeIf { it.isNotBlank() }
+                ?: trackIcon?.takeIf { it.isNotBlank() }
             YotoTrackRow(
                 key = c.optString("key"),
                 title = c.optString("title").ifBlank { "Track ${i + 1}" },
-                iconUrl = icon?.takeIf { it.startsWith("http") },
+                iconUrl = when {
+                    iconRef == null -> null
+                    iconRef.startsWith("http") -> iconRef
+                    iconRef.startsWith("yoto:#") -> YotoIcons.urlFor(iconRef.removePrefix("yoto:#"))
+                    else -> null
+                },
                 seconds = seconds.toInt()
             )
         }
@@ -294,7 +365,23 @@ object Yoto {
         for ((i, f) in files.withIndex()) {
             if (cancelled()) throw CancellationException("cancelled")
             onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
-            val (sha, info) = uploadAudio(ctx, f.uri, cancelled)
+            val key = uploadKey(f.uri)
+            val (sha, info) = cachedUpload(ctx, key) ?: run {
+                if (YotoState.trimSilence || YotoState.fadeOutSec > 0f) {
+                    onStatus("Processing ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
+                    val processed = AudioProcessor.process(
+                        ctx, f.uri, YotoState.trimSilence, YotoState.fadeOutSec, cancelled
+                    )
+                    try {
+                        onStatus("Uploading ${i + 1}/${files.size}: ${f.title}", i / files.size.toFloat())
+                        uploadAudio(ctx, Uri.fromFile(processed), key, "audio/mp4", processed.length(), cancelled)
+                    } finally {
+                        processed.delete()
+                    }
+                } else {
+                    uploadAudio(ctx, f.uri, key, null, null, cancelled)
+                }
+            }
             var n = startIndex + i + 1
             while ("%02d".format(n) in usedKeys) n++
             val key = "%02d".format(n)
@@ -431,5 +518,88 @@ object Yoto {
             if (card.has(k)) body.put(k, card.get(k))
         }
         postContent(ctx, body)
+    }
+
+    // ---- editing an existing playlist ----
+
+    /** Fetches the card fresh, lets [change] edit it, and saves it back. */
+    private fun editCard(ctx: Context, cardId: String, change: (card: JSONObject, content: JSONObject) -> Unit) {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).getJSONObject("card")
+        val content = card.getJSONObject("content")
+        change(card, content)
+        val body = JSONObject()
+        for (k in listOf("cardId", "title", "deleted", "createdAt", "updatedAt", "content", "metadata")) {
+            if (card.has(k)) body.put(k, card.get(k))
+        }
+        postContent(ctx, body)
+    }
+
+    private fun renumber(chapters: List<JSONObject>) {
+        val numeric = Regex("\\d+")
+        for ((i, c) in chapters.withIndex()) {
+            if (c.optString("overlayLabel").matches(numeric)) c.put("overlayLabel", "${i + 1}")
+            val tracks = c.optJSONArray("tracks") ?: continue
+            if (tracks.length() == 1) {
+                val t = tracks.getJSONObject(0)
+                if (t.optString("overlayLabel").matches(numeric)) t.put("overlayLabel", "${i + 1}")
+            }
+        }
+    }
+
+    private fun chapterList(content: JSONObject): MutableList<JSONObject> {
+        val arr = content.optJSONArray("chapters") ?: return mutableListOf()
+        return (0 until arr.length()).map { arr.getJSONObject(it) }.toMutableList()
+    }
+
+    private fun setIcon(o: JSONObject, ref: String) {
+        val d = o.optJSONObject("display") ?: JSONObject().also { o.put("display", it) }
+        d.put("icon16x16", ref)
+    }
+
+    fun renameCard(ctx: Context, cardId: String, title: String) =
+        editCard(ctx, cardId) { card, _ -> card.put("title", title) }
+
+    /** Moves a track up (-1) or down (+1). */
+    fun moveChapter(ctx: Context, cardId: String, chapterKey: String, delta: Int) =
+        editCard(ctx, cardId) { _, content ->
+            val list = chapterList(content)
+            val i = list.indexOfFirst { it.optString("key") == chapterKey }
+            if (i < 0) error("That track is no longer in the playlist. Refresh and try again.")
+            val j = i + delta
+            if (j in list.indices) {
+                list.add(j, list.removeAt(i))
+                renumber(list)
+                content.put("chapters", JSONArray(list))
+            }
+        }
+
+    fun renameChapter(ctx: Context, cardId: String, chapterKey: String, title: String) =
+        editCard(ctx, cardId) { _, content ->
+            val c = chapterList(content).firstOrNull { it.optString("key") == chapterKey }
+                ?: error("That track is no longer in the playlist. Refresh and try again.")
+            c.put("title", title)
+            val tracks = c.optJSONArray("tracks")
+            if (tracks != null && tracks.length() == 1) tracks.getJSONObject(0).put("title", title)
+        }
+
+    fun setChapterIcon(ctx: Context, cardId: String, chapterKey: String, iconMediaId: String) =
+        editCard(ctx, cardId) { _, content ->
+            val c = chapterList(content).firstOrNull { it.optString("key") == chapterKey }
+                ?: error("That track is no longer in the playlist. Refresh and try again.")
+            val ref = "yoto:#$iconMediaId"
+            setIcon(c, ref)
+            val tracks = c.optJSONArray("tracks")
+            if (tracks != null) for (j in 0 until tracks.length()) setIcon(tracks.getJSONObject(j), ref)
+        }
+
+    /** Replaces a playlist's cover art. Returns the new cover URL. */
+    fun setPlaylistCover(ctx: Context, cardId: String, bytes: ByteArray, mime: String): String {
+        val url = uploadCover(ctx, bytes, mime)
+        editCard(ctx, cardId) { card, _ ->
+            val md = card.optJSONObject("metadata") ?: JSONObject().also { card.put("metadata", it) }
+            val cover = md.optJSONObject("cover") ?: JSONObject().also { md.put("cover", it) }
+            cover.put("imageL", url)
+        }
+        return url
     }
 }

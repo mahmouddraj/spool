@@ -43,6 +43,10 @@ object YotoIcons {
     private class Indexed(val icon: PublicIcon, val title: List<String>, val tags: List<String>)
 
     private var index: List<Indexed> = emptyList()
+    private var byId: Map<String, String> = emptyMap()
+
+    /** Picture URL for a public icon id, if we know it. */
+    fun urlFor(mediaId: String): String? = byId[mediaId]
 
     /** Loads the icon list, from a one-week-old cache file if there is one. Blocking. */
     fun load(ctx: Context) {
@@ -65,6 +69,7 @@ object YotoIcons {
             )
         }
         index = list.map { Indexed(it, tokens(it.title), it.tags.flatMap(::tokens)) }
+        byId = list.associate { it.mediaId to it.url }
         icons = list
     }
 

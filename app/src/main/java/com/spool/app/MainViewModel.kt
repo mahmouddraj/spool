@@ -33,6 +33,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val running get() = DownloadState.running
     val rows get() = DownloadState.rows
 
+    /** True when a shared link started this download, so we should offer to send it to Yoto afterwards. */
+    var offerYoto by mutableStateOf(false)
+
+    /** A link shared into Spool from another app: start downloading straight away. */
+    fun shared(text: String) {
+        link = text
+        if (folder != null && !DownloadState.running) {
+            start()
+            offerYoto = true
+        } else if (folder == null) {
+            DownloadState.message = "Pick a download folder, then tap Download"
+        }
+    }
+
     fun chooseFolder(uri: Uri) {
         folder = uri
         prefs.edit().putString("folder", uri.toString()).apply()
@@ -45,6 +59,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (DownloadState.running) return
+        offerYoto = false
         DownloadState.message = null
         DownloadState.running = true
         val intent = Intent(getApplication(), DownloadService::class.java)
