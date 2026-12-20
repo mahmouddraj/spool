@@ -77,7 +77,7 @@ private fun Screen(vm: MainViewModel) {
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Convert to MP3 with cover art", Modifier.weight(1f))
-                Switch(checked = vm.mp3, onCheckedChange = vm::setMp3, enabled = !vm.running)
+                Switch(checked = vm.mp3, onCheckedChange = vm::toggleMp3, enabled = !vm.running)
             }
 
             if (vm.running) {

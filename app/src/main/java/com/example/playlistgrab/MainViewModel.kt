@@ -20,7 +20,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var mp3 by mutableStateOf(prefs.getBoolean("mp3", true))
         private set
 
-    fun setMp3(on: Boolean) {
+    fun toggleMp3(on: Boolean) {
         mp3 = on
         prefs.edit().putBoolean("mp3", on).apply()
     }
