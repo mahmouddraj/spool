@@ -401,34 +401,44 @@ class SpoolService : Service() {
                     }
                     return fromStarts(starts, titles)
                 }
-                if (dur in 1 until 20 * 60_000_000L) return whole() // short audio stays one track
+                if (dur in 1 until 8 * 60_000_000L) return whole() // a single song or short clip stays one track
                 status("Scanning for pauses…", 0f)
                 val (d, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) { status("Scanning for pauses…", it * 0.25f) }
                 if (dur <= 0) dur = d
-                val pauses = ChapterEngine.findPauses(rms)
-                val model = ModelManager.ensure(applicationContext) { status(it) }
-                val found = try {
-                    ChapterEngine.detect(
-                        applicationContext, uri, model,
-                        listOf(0L) + pauses.map { it.speechStartUs }, cancelled
-                    ) { done, total ->
-                        status("Listening for chapter titles… $done/$total", 0.25f + 0.25f * done / total.toFloat())
+
+                // Long audio: try spoken chapter titles first ("Chapter 3")
+                if (dur >= 20 * 60_000_000L) {
+                    val pauses = ChapterEngine.findPauses(rms)
+                    val model = ModelManager.ensure(applicationContext) { status(it) }
+                    val found = try {
+                        ChapterEngine.detect(
+                            applicationContext, uri, model,
+                            listOf(0L) + pauses.map { it.speechStartUs }, cancelled
+                        ) { done, total ->
+                            status("Listening for chapter titles… $done/$total", 0.25f + 0.25f * done / total.toFloat())
+                        }
+                    } finally {
+                        model.close()
                     }
-                } finally {
-                    model.close()
+                    if (found.size >= 2) {
+                        val starts = ArrayList<Long>()
+                        val titles = ArrayList<String>()
+                        if (found.first().startUs > 3_000_000L) {
+                            starts.add(0L)
+                            titles.add("Intro")
+                        }
+                        found.forEachIndexed { i, f ->
+                            starts.add(if (i == 0 && f.startUs <= 3_000_000L) 0L else f.startUs)
+                            titles.add(f.title)
+                        }
+                        return fromStarts(starts, titles)
+                    }
                 }
-                if (found.size < 2) return whole()
-                val starts = ArrayList<Long>()
-                val titles = ArrayList<String>()
-                if (found.first().startUs > 3_000_000L) {
-                    starts.add(0L)
-                    titles.add("Intro")
-                }
-                found.forEachIndexed { i, f ->
-                    starts.add(if (i == 0 && f.startUs <= 3_000_000L) 0L else f.startUs)
-                    titles.add(f.title)
-                }
-                fromStarts(starts, titles)
+
+                // No chapters found: treat it as a mix or album and cut at the silences between songs
+                status("Looking for songs…", 0.5f)
+                val cuts = ChapterEngine.songCuts(ChapterEngine.findPauses(rms, 1500, 2000), dur)
+                if (cuts.size < 2) whole() else fromStarts(cuts, cuts.indices.map { "Track %02d".format(it + 1) })
             }
         }
     }

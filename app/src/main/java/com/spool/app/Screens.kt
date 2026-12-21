@@ -372,7 +372,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                     }
                     Hint(
                         when (s.splitMode) {
-                            0 -> "Uses chapter markers if the file has them, otherwise listens for \"Chapter 3\" (English). Short audio stays whole."
+                            0 -> "Uses chapter markers if the file has them, then spoken titles like \"Chapter 3\" (English), then cuts songs at the silences. Under 8 minutes stays whole."
                             1 -> "Cuts a long recording into songs at the silences."
                             2 -> "Cuts every ${s.chunkMinutes.toInt()} minutes."
                             else -> "One track. Over 58 minutes is still cut up, because Yoto allows 60 per track."
