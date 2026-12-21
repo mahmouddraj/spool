@@ -1,0 +1,270 @@
+package com.spool.app
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.net.Uri
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationCompat
+import androidx.work.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/** A YouTube or Spotify playlist that Spool watches, adding anything new to one Yoto playlist. */
+class Follow(
+    val id: String, val link: String, val cardId: String, val cardTitle: String,
+    val seen: MutableSet<String>, lastRun: Long = 0L, note: String = ""
+) {
+    var lastRun by mutableStateOf(lastRun)
+    var note by mutableStateOf(note)
+}
+
+object Follows {
+    val list = mutableStateListOf<Follow>()
+    private val http = OkHttpClient()
+    private const val MAX_PER_RUN = 5
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("follows", 0)
+    private val YT = Regex("youtube\\.com|youtu\\.be")
+
+    fun isYoutube(link: String) = YT.containsMatchIn(link)
+    fun valid(link: String) = isYoutube(link) || SpotifyScraper.parseLink(link)?.first.let { it == "playlist" || it == "album" }
+
+    fun load(ctx: Context) {
+        val arr = JSONArray(prefs(ctx).getString("items", "[]"))
+        val items = (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val seen = o.optJSONArray("seen")?.let { a -> (0 until a.length()).map { i -> a.getString(i) }.toMutableSet() } ?: mutableSetOf()
+            Follow(o.getString("id"), o.getString("link"), o.getString("cardId"), o.optString("cardTitle"), seen, o.optLong("last"), o.optString("note"))
+        }
+        list.clear()
+        list.addAll(items)
+    }
+
+    fun save(ctx: Context) {
+        val arr = JSONArray()
+        list.forEach { f ->
+            arr.put(
+                JSONObject().put("id", f.id).put("link", f.link).put("cardId", f.cardId).put("cardTitle", f.cardTitle)
+                    .put("seen", JSONArray(f.seen.toList())).put("last", f.lastRun).put("note", f.note)
+            )
+        }
+        prefs(ctx).edit().putString("items", arr.toString()).apply()
+    }
+
+    /** Every item in the source right now, as stable keys. */
+    private fun keysNow(ctx: Context, link: String): List<String> =
+        if (isYoutube(link)) AudioSource.listPlaylistIds(ctx, link)
+        else SpotifyScraper.fetch(http, link).tracks.map { "${it.artist}|${it.title}" }
+
+    /** Starts following. Everything already in the source counts as seen, so only new items are added. */
+    fun add(ctx: Context, link: String, card: YotoPlaylist) {
+        val seen = keysNow(ctx, link).toMutableSet()
+        list.add(Follow(System.nanoTime().toString(), link.trim(), card.cardId, card.title, seen))
+        save(ctx)
+        schedule(ctx)
+    }
+
+    fun remove(ctx: Context, f: Follow) {
+        list.remove(f)
+        save(ctx)
+        schedule(ctx)
+    }
+
+    fun schedule(ctx: Context) {
+        val wm = WorkManager.getInstance(ctx)
+        if (list.isEmpty()) {
+            wm.cancelUniqueWork("follows")
+            return
+        }
+        val req = PeriodicWorkRequestBuilder<FollowWorker>(6, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
+            .build()
+        wm.enqueueUniquePeriodicWork("follows", ExistingPeriodicWorkPolicy.UPDATE, req)
+    }
+
+    fun checkNow(ctx: Context) {
+        WorkManager.getInstance(ctx).enqueueUniqueWork(
+            "follows-now", ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<FollowWorker>().setConstraints(
+                Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+            ).build()
+        )
+    }
+
+    /** Downloads and uploads anything new for one follow. Returns how many tracks were added. */
+    fun run(ctx: Context, f: Follow, cancelled: () -> Boolean): Int {
+        val now = keysNow(ctx, f.link)
+        val fresh = now.filter { it !in f.seen }.take(MAX_PER_RUN)
+        if (fresh.isEmpty()) return 0
+
+        val files = ArrayList<YotoFile>()
+        val done = ArrayList<String>()
+        val temp = ArrayList<File>()
+        for (key in fresh) {
+            if (cancelled()) break
+            try {
+                val audio = if (isYoutube(f.link)) {
+                    AudioSource.fetchUrl(ctx, "https://www.youtube.com/watch?v=$key", true)
+                } else {
+                    val (artist, title) = key.split("|", limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                    AudioSource.fetch(ctx, TrackInfo(title, artist), true)
+                }
+                temp.add(audio)
+                val name = if (isYoutube(f.link)) audio.nameWithoutExtension else key.substringAfter("|")
+                files.add(YotoFile(name, Uri.fromFile(audio)))
+                done.add(key)
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Diag.error("follow download", e)
+            }
+        }
+        if (files.isEmpty()) return 0
+        try {
+            runCatching { YotoIcons.load(ctx) }
+            val offset = runCatching { Yoto.playlistTracks(ctx, f.cardId).size }.getOrDefault(0)
+            YotoIcons.autoAssign(files, numberOffset = offset)
+            Yoto.appendTracks(ctx, f.cardId, files, cancelled) { _, _ -> }
+            f.seen.addAll(done)
+            YotoLibrary.playlists = emptyList()
+        } finally {
+            temp.forEach { it.parentFile?.deleteRecursively() }
+        }
+        return files.size
+    }
+}
+
+class FollowWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun doWork(): Result {
+        val ctx = applicationContext
+        if (!Yoto.isLoggedIn(ctx)) return Result.success()
+        // Don't compete with something the person is doing right now
+        if (YotoState.busy || SpoolState.busy) return Result.retry()
+        Follows.load(ctx)
+        YotoState.loadOptions(ctx)
+        for (f in Follows.list.toList()) {
+            if (isStopped) break
+            try {
+                val n = Follows.run(ctx, f) { isStopped }
+                f.note = if (n > 0) "Added $n new track(s)" else "Nothing new"
+                if (n > 0) {
+                    notify(ctx, "Added $n new track(s) to \"${f.cardTitle}\"")
+                    History.add(ctx, f.cardTitle, n, true, "Auto-added from a followed playlist")
+                }
+            } catch (e: Exception) {
+                Diag.error("follow", e)
+                f.note = "Couldn't check: ${e.message?.take(120)}"
+            }
+            f.lastRun = System.currentTimeMillis()
+        }
+        Follows.save(ctx)
+        return Result.success()
+    }
+
+    private fun notify(ctx: Context, text: String) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("follow", "New episodes", NotificationManager.IMPORTANCE_DEFAULT))
+        nm.notify(
+            (System.currentTimeMillis() % 100000).toInt() + 100,
+            NotificationCompat.Builder(ctx, "follow")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("Spool").setContentText(text).setAutoCancel(true).build()
+        )
+    }
+}
+
+@Composable
+internal fun FollowScreen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var link by remember { mutableStateOf("") }
+    var card by remember { mutableStateOf<YotoPlaylist?>(null) }
+    var pick by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val fmt = remember { SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()) }
+
+    LaunchedEffect(Unit) { Follows.load(ctx) }
+    if (pick) PickPlaylistDialog(onPick = { card = it; pick = false }) { pick = false }
+
+    if (!vm.yotoLoggedIn) {
+        NeedYoto {}
+        return
+    }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Hint(
+            "Follow a YouTube or Spotify playlist and Spool adds new items to a Yoto playlist for you, " +
+                "checking about every 6 hours. It needs your phone on, with battery saving not blocking Spool."
+        )
+        Section("Follow a playlist") {
+            OutlinedTextField(
+                value = link, onValueChange = { link = it }, singleLine = true,
+                label = { Text("YouTube playlist, channel or Spotify playlist") },
+                trailingIcon = { TextButton(onClick = { clipboard.getText()?.text?.let { link = it } }) { Text("Paste") } },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(card?.let { "Adds to: ${it.title}" } ?: "Choose the Yoto playlist", maxLines = 1)
+            }
+            Button(
+                onClick = {
+                    val c = card ?: return@Button
+                    busy = true
+                    note = null
+                    scope.launch {
+                        note = withContext(Dispatchers.IO) {
+                            runCatching { Follows.add(ctx, link.trim(), c); null }
+                                .getOrElse { "Couldn't read that link: ${it.message}" }
+                        }
+                        if (note == null) { link = ""; card = null }
+                        busy = false
+                    }
+                },
+                enabled = !busy && card != null && Follows.valid(link.trim()),
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (busy) "Reading the playlist…" else "Follow") }
+            note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Hint("Items already in it now are ignored. Only new ones are added.")
+        }
+
+        if (Follows.list.isNotEmpty()) {
+            Section("Following (${Follows.list.size})") {
+                Follows.list.toList().forEach { f ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(f.link.removePrefix("https://").removePrefix("www."), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
+                            Hint("→ ${f.cardTitle}")
+                            Hint(
+                                if (f.lastRun == 0L) "Not checked yet"
+                                else "Checked ${SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(f.lastRun))}: ${f.note}"
+                            )
+                            TextButton(onClick = { Follows.remove(ctx, f) }) { Text("Stop following") }
+                        }
+                    }
+                }
+                OutlinedButton(onClick = { Follows.checkNow(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
+                Hint("Results appear here and in History when the check finishes.")
+            }
+        }
+    }
+}

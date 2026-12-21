@@ -357,7 +357,7 @@ private fun UpdateDialog() {
 // ---------- app shell ----------
 
 private val NAV = listOf("Spool" to "🎧", "Library" to "📚", "Tools" to "🛠", "Settings" to "⚙")
-private val TOOL_TITLES = listOf("Download music", "Split audio", "Upload files", "History")
+private val TOOL_TITLES = listOf("Download music", "Split audio", "Upload files", "History", "Auto-add new")
 
 @Composable
 fun Screen(vm: MainViewModel) {
@@ -421,6 +421,7 @@ fun Screen(vm: MainViewModel) {
                     1 -> ChapterTab(vm, { folderPicker.launch(null) }, { openUpload() })
                     2 -> UploadTab(vm) { tab = 3 }
                     3 -> HistoryScreen()
+                    4 -> FollowScreen(vm)
                     else -> ToolsList { tool = it }
                 }
                 else -> SettingsScreen(vm)
@@ -693,6 +694,7 @@ private fun ToolsList(open: (Int) -> Unit) {
             if (n == 0) "Choose audio files and put them on a Yoto playlist." else "$n tracks waiting to upload."
         ) { open(2) }
         ToolCard("History", "What was uploaded and when, with any errors.") { open(3) }
+        ToolCard("Auto-add new", "Follow a YouTube or Spotify playlist and add new items to a Yoto playlist automatically.") { open(4) }
     }
 }
 

@@ -51,6 +51,32 @@ class MainActivity : ComponentActivity() {
     private val notifPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    private var wantClipboard = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Android only lets an app read the clipboard while it is in front
+        if (hasFocus && wantClipboard) {
+            wantClipboard = false
+            spoolFromClipboard()
+        }
+    }
+
+    private fun spoolFromClipboard() {
+        val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
+        val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val url = Regex("""https?://\S+""").find(text)?.value
+        val ok = url != null && (Regex("youtube\\.com|youtu\\.be").containsMatchIn(url) || SpotifyScraper.parseLink(url) != null)
+        fun say(m: String) = android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show()
+        when {
+            !ok -> say("Copy a Spotify or YouTube link first")
+            !vm.yotoLoggedIn -> { vm.shared(url!!); say("Log in to Yoto in Settings first") }
+            SpoolState.review -> say("Finish checking your tracks first")
+            SpoolState.busy || YotoState.busy -> { SpoolState.queue.add(url!!); say("Added to the queue") }
+            else -> { vm.shared(url!!); SpoolService.start(this); say("Spooling…") }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleShare(intent, savedInstanceState == null)
@@ -61,6 +87,8 @@ class MainActivity : ComponentActivity() {
         Diag.installCrashHandler(this)
         ThemePrefs.load(this)
         SpoolState.loadPrefs(this)
+        Follows.load(this)
+        Follows.schedule(this)
         setContent { AppTheme { Screen(vm) } }
     }
 
@@ -70,6 +98,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShare(intent: Intent?, fresh: Boolean = true) {
+        if (intent?.action == SpoolWidget.ACTION_CLIPBOARD && fresh) {
+            wantClipboard = true
+            intent.action = null
+        }
         if (intent?.action == Intent.ACTION_SEND && fresh) {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let {
                 vm.shared(Regex("""https?://\S+""").find(it)?.value ?: it)

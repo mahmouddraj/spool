@@ -61,6 +61,17 @@ object AudioSource {
         }.getOrDefault(emptyList())
     }
 
+    /** Video ids in a YouTube playlist or channel (newest 50), without downloading anything. */
+    fun listPlaylistIds(ctx: Context, url: String): List<String> {
+        init(ctx)
+        val req = YoutubeDLRequest(url)
+        req.addOption("--flat-playlist")
+        req.addOption("--playlist-end", "50")
+        req.addOption("--print", "%(id)s")
+        val out = YoutubeDL.getInstance().execute(req).out
+        return out.lines().map { it.trim() }.filter { Regex("[A-Za-z0-9_-]{6,20}").matches(it) }.distinct()
+    }
+
     private val AUDIO_EXT = setOf("mp3", "m4a", "webm", "opus", "ogg")
 
     /** Shell-style single quoting, because yt-dlp splits --postprocessor-args like a shell. */
