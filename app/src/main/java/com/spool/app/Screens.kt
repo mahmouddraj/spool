@@ -198,7 +198,23 @@ private fun squareJpeg(ctx: Context, uri: android.net.Uri): ByteArray {
     return bytes.toByteArray()
 }
 
+private fun hms(sec: Int) =
+    if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec % 3600 / 60, sec % 60) else "%d:%02d".format(sec / 60, sec % 60)
+
+private fun durationMs(ctx: Context, uri: android.net.Uri): Long {
+    val r = android.media.MediaMetadataRetriever()
+    return try {
+        r.setDataSource(ctx, uri)
+        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+    } catch (_: Exception) {
+        0L
+    } finally {
+        runCatching { r.release() }
+    }
+}
+
 /** After splitting: check the tracks, tidy them up, then send them to Yoto. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewBlock() {
     val ctx = LocalContext.current
@@ -208,6 +224,8 @@ private fun ReviewBlock() {
     var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
     var showAlbums by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    val player = remember { TrackPlayer(ctx) }
+    DisposableEffect(Unit) { onDispose { player.stop() } }
 
     iconTarget?.let { f ->
         IconPickerDialog(f.title, { id, url -> f.setLibraryIcon(id, url) }) { iconTarget = null }
@@ -228,7 +246,12 @@ private fun ReviewBlock() {
                     OutlinedButton(onClick = { photo.launch("image/*") }) { Text("Photo") }
                     OutlinedButton(onClick = { showAlbums = true }) { Text("Album art") }
                 }
-                if (cv != null) TextButton(onClick = { y.clearCover() }) { Text("Remove cover") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        runCatching { y.setCover(CoverArt.generate(y.title.ifBlank { "Playlist" }), "image/jpeg") }
+                    }) { Text("From title") }
+                    if (cv != null) TextButton(onClick = { y.clearCover() }) { Text("Remove") }
+                }
             }
         }
         note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -236,33 +259,89 @@ private fun ReviewBlock() {
     }
 
     Section("Check your tracks") {
-        Hint("${y.files.size} tracks are ready. Tap an icon to change it. Rename, reorder or remove tracks, then upload.")
-        y.files.forEachIndexed { i, f ->
-            val len by produceState("", f.uri) { value = withContext(Dispatchers.IO) { lengthOf(ctx, f.uri) } }
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.padding(top = 8.dp).size(40.dp).clickable { iconTarget = f }) {
-                        val pv = f.iconPreview
-                        if (pv != null) Image(
-                            bitmap = pv, contentDescription = null,
-                            modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
-                        ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        OutlinedTextField(
-                            value = f.title, onValueChange = { f.title = it },
-                            singleLine = true, label = { Text("Track ${i + 1}") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(len, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { if (i > 0) y.files.add(i - 1, y.files.removeAt(i)) }, enabled = i > 0) { Text("↑") }
-                            TextButton(
-                                onClick = { if (i < y.files.size - 1) y.files.add(i + 1, y.files.removeAt(i)) },
-                                enabled = i < y.files.size - 1
-                            ) { Text("↓") }
-                            TextButton(onClick = { y.files.removeAt(i) }) { Text("Remove") }
+        // Totals against Yoto's limits for one card
+        val keys = y.files.map { it.uri.toString() }
+        val sum by produceState<Triple<Long, Int, List<String>>?>(null, keys) {
+            value = withContext(Dispatchers.IO) {
+                val (bytes, secs) = YotoChecks.summary(ctx, y.files.toList())
+                Triple(bytes, secs, YotoChecks.warnings(ctx, y.files.toList(), emptyList()))
+            }
+        }
+        sum?.let { (bytes, secs, warns) ->
+            val over = y.files.size > 100 || secs > 5 * 3600 || bytes > 500L * 1024 * 1024
+            Text(
+                "${y.files.size} tracks · ${hms(secs)} · ${"%.0f".format(bytes / 1048576.0)} MB",
+                style = MaterialTheme.typography.titleSmall,
+                color = if (over) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+            )
+            Hint("A Yoto card holds up to 100 tracks, 5 hours and 500 MB.")
+            warns.forEach { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { TitleClean.addNumbers(y.files) }) { Text("Add numbers") }
+            OutlinedButton(onClick = { TitleClean.removeNumbers(y.files) }) { Text("Remove numbers") }
+            OutlinedButton(onClick = {
+                val sorted = y.files.sortedWith { a, b -> TitleClean.naturalCompare(a.title, b.title) }
+                y.files.clear()
+                y.files.addAll(sorted)
+            }) { Text("Sort A–Z") }
+        }
+        Hint("Tap an icon to change it. Play a track to check it, or trim off a bad start or end.")
+
+        y.files.toList().forEachIndexed { i, f ->
+            key(f) {
+                val durMs by produceState(0L, f.uri) { value = withContext(Dispatchers.IO) { durationMs(ctx, f.uri) } }
+                var trimOpen by remember { mutableStateOf(false) }
+                val trimmed = f.trimStartMs > 0 || f.trimEndMs > 0
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
+                        Box(Modifier.padding(top = 8.dp).size(40.dp).clickable { iconTarget = f }) {
+                            val pv = f.iconPreview
+                            if (pv != null) Image(
+                                bitmap = pv, contentDescription = null,
+                                modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
+                            ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            OutlinedTextField(
+                                value = f.title, onValueChange = { f.title = it },
+                                singleLine = true, label = { Text("Track ${i + 1}") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (durMs > 0) clock(durMs) else "", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { if (i > 0) y.files.add(i - 1, y.files.removeAt(i)) }, enabled = i > 0) { Text("↑") }
+                                TextButton(
+                                    onClick = { if (i < y.files.size - 1) y.files.add(i + 1, y.files.removeAt(i)) },
+                                    enabled = i < y.files.size - 1
+                                ) { Text("↓") }
+                                TextButton(onClick = { if (player.current === f) player.stop(); y.files.remove(f) }) { Text("Remove") }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    player.toggle(f, f.trimStartMs.toInt(), if (f.trimEndMs > 0) f.trimEndMs.toInt() else null)
+                                }) { Text(if (player.current === f) "⏹ Stop" else "▶ Play") }
+                                TextButton(onClick = { trimOpen = !trimOpen }) {
+                                    Text(if (trimOpen) "Hide trim" else if (trimmed) "Trim ✓" else "Trim")
+                                }
+                            }
+                            if (trimOpen && durMs > 0) {
+                                val end = if (f.trimEndMs < 0) durMs else f.trimEndMs
+                                RangeSlider(
+                                    value = f.trimStartMs.toFloat()..end.toFloat(),
+                                    onValueChange = { r ->
+                                        f.trimStartMs = r.start.toLong()
+                                        f.trimEndMs = if (r.endInclusive >= durMs - 500) -1L else r.endInclusive.toLong()
+                                    },
+                                    valueRange = 0f..durMs.toFloat()
+                                )
+                                Text(
+                                    "Keeps ${clock(f.trimStartMs)} to ${clock(end)}. Applied when you upload.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                TextButton(onClick = { f.trimStartMs = 0; f.trimEndMs = -1 }) { Text("Reset trim") }
+                            }
                         }
                     }
                 }
@@ -273,10 +352,10 @@ private fun ReviewBlock() {
             modifier = Modifier.fillMaxWidth()
         ) { Text("Pick icons again from the titles") }
         Button(
-            onClick = { SpoolService.confirm(ctx) }, enabled = y.files.isNotEmpty(),
+            onClick = { player.stop(); SpoolService.confirm(ctx) }, enabled = y.files.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) { Text("Upload ${y.files.size} tracks") }
-        TextButton(onClick = { s.discardReview(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Discard") }
+        TextButton(onClick = { player.stop(); s.discardReview(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Discard") }
     }
 }
 

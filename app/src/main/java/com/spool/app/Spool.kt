@@ -277,6 +277,29 @@ class SpoolService : Service() {
         val y = YotoState
         try {
             s.review = false
+            // Apply any trims chosen in the review screen
+            val trimmed = y.files.filter { it.trimStartMs > 0 || it.trimEndMs > 0 }
+            if (trimmed.isNotEmpty()) {
+                s.busy = true
+                s.stage = 2
+                s.startedMs = System.currentTimeMillis()
+                try {
+                    val tdir = File(cacheDir, "spool").apply { mkdirs() }
+                    for ((i, f) in trimmed.withIndex()) {
+                        status("Trimming ${i + 1}/${trimmed.size}: ${f.title}", i / trimmed.size.toFloat(), 2)
+                        val tmp = File(tdir, "trim.tmp")
+                        val end = if (f.trimEndMs > 0) f.trimEndMs * 1000 else Long.MAX_VALUE
+                        val ext = ChapterEngine.cutSegment(applicationContext, f.uri, f.trimStartMs * 1000, end, tmp)
+                        val dest = File(tdir, "trim_${i}_${safe(f.title)}.$ext")
+                        tmp.renameTo(dest)
+                        f.uri = Uri.fromFile(dest)
+                        f.trimStartMs = 0
+                        f.trimEndMs = -1
+                    }
+                } finally {
+                    s.busy = false
+                }
+            }
             runCatching { YotoIcons.load(applicationContext) }
             YotoIcons.autoAssign(y.files, overwrite = false, numberOffset = s.reviewOffset) // fills gaps, keeps picks
             y.message = null
@@ -467,6 +490,7 @@ class SpoolService : Service() {
                 if (y.coverBytes == null) coverUrl?.let { u ->
                     runCatching { WebAudio.bytes(u) }.getOrNull()?.let { runCatching { y.setCover(it, "image/jpeg") } }
                 }
+                if (y.coverBytes == null) runCatching { y.setCover(CoverArt.generate(y.title), "image/jpeg") }
             }
             val offset = y.target?.let {
                 runCatching { Yoto.playlistTracks(applicationContext, it.cardId).size }.getOrDefault(0)

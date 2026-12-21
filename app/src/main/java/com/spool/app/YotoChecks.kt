@@ -29,6 +29,12 @@ object YotoChecks {
         }
     }
 
+    /** Total size in bytes and length in seconds. Blocking. */
+    fun summary(ctx: Context, files: List<YotoFile>): Pair<Long, Int> {
+        val s = files.map { stat(ctx, it.uri) }
+        return s.sumOf { it.bytes } to s.sumOf { it.seconds }
+    }
+
     private fun names(list: List<String>): String =
         list.take(3).joinToString(", ") { "\"$it\"" } + if (list.size > 3) " and ${list.size - 3} more" else ""
 

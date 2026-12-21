@@ -152,11 +152,14 @@ object Search {
 }
 
 @Composable
-internal fun SearchDialog(onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit) {
+internal fun SearchDialog(
+    onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit,
+    onFeed: ((String) -> Unit)? = null
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(0) } // 0 YouTube, 1 free audio, 2 podcasts, 3 sound effects
+    var mode by remember { mutableStateOf(if (onFeed != null) 2 else 0) } // 0 YouTube, 1 free audio, 2 podcasts, 3 sound effects
     var busy by remember { mutableStateOf(false) }
     var hits by remember { mutableStateOf<List<Search.Hit>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -181,7 +184,10 @@ internal fun SearchDialog(onLink: (String) -> Unit, onItem: (String, WebAudio.It
     fun go() {
         val q = query.trim()
         if (q.isBlank() || busy) return
-        if (mode == 2 && q.startsWith("http")) { openFeed(q); return }
+        if (mode == 2 && q.startsWith("http")) {
+            if (onFeed != null) { onFeed(q); onDismiss() } else openFeed(q)
+            return
+        }
         busy = true
         error = null
         scope.launch {
@@ -239,7 +245,7 @@ internal fun SearchDialog(onLink: (String) -> Unit, onItem: (String, WebAudio.It
             } else {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Search", style = MaterialTheme.typography.titleMedium)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onFeed == null) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("YouTube", "Free audio", "Podcasts", "Sound effects").forEachIndexed { i, label ->
                             FilterChip(
                                 selected = mode == i,
@@ -276,7 +282,9 @@ internal fun SearchDialog(onLink: (String) -> Unit, onItem: (String, WebAudio.It
                         hits.forEach { h ->
                             OutlinedCard(
                                 Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                                    if (h.kind == "feed") openFeed(h.ref) else { onLink(h.ref); onDismiss() }
+                                    if (h.kind == "feed") {
+                                        if (onFeed != null) { onFeed(h.ref); onDismiss() } else openFeed(h.ref)
+                                    } else { onLink(h.ref); onDismiss() }
                                 }
                             ) {
                                 Column(Modifier.padding(12.dp)) {

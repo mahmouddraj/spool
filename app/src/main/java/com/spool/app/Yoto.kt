@@ -27,8 +27,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-class YotoFile(title: String, val uri: Uri) {
+class YotoFile(title: String, uri: Uri) {
+    var uri by mutableStateOf(uri)
     var title by mutableStateOf(title)
+    var trimStartMs by mutableStateOf(0L)   // cut applied just before upload
+    var trimEndMs by mutableStateOf(-1L)    // -1 means the end of the file
     var iconId by mutableStateOf<String?>(null)  // Yoto media id of the 16x16 icon
     var iconUrl by mutableStateOf<String?>(null) // for the preview
     var iconPng by mutableStateOf<ByteArray?>(null)        // a generated icon, uploaded with the playlist
@@ -55,7 +58,10 @@ class YotoTrackRow(
 )
 
 /** The user's existing MYO playlists, as listed by Yoto. */
+class CardInfo(val tracks: Int, val seconds: Int, val bytes: Long)
+
 object YotoLibrary {
+    val info = androidx.compose.runtime.mutableStateMapOf<String, CardInfo>()
     var playlists by mutableStateOf<List<YotoPlaylist>>(emptyList())
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -326,6 +332,44 @@ object Yoto {
                 updatedAt = o.optString("updatedAt")
             )
         }.sortedByDescending { it.updatedAt }
+    }
+
+    /** Track count, length and size of one playlist, for the Library. */
+    fun cardInfo(ctx: Context, cardId: String): CardInfo {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).getJSONObject("card")
+        val chapters = card.optJSONObject("content")?.optJSONArray("chapters") ?: JSONArray()
+        var tracks = 0
+        for (i in 0 until chapters.length()) tracks += chapters.getJSONObject(i).optJSONArray("tracks")?.length() ?: 1
+        val media = card.optJSONObject("metadata")?.optJSONObject("media")
+        return CardInfo(tracks, (media?.optDouble("duration", 0.0) ?: 0.0).toInt(), media?.optLong("fileSize", 0L) ?: 0L)
+    }
+
+    /** Copies the tracks of several playlists, in order, into a new one. The originals are left alone. */
+    fun mergeCards(ctx: Context, cardIds: List<String>, title: String): String? {
+        val chapters = ArrayList<JSONObject>()
+        var duration = 0.0
+        var size = 0L
+        var cover: String? = null
+        for (id in cardIds) {
+            val card = send(ctx, Request.Builder().url("$API/content/$id")).getJSONObject("card")
+            val list = card.optJSONObject("content")?.optJSONArray("chapters") ?: continue
+            for (i in 0 until list.length()) chapters.add(JSONObject(list.getJSONObject(i).toString()))
+            val media = card.optJSONObject("metadata")?.optJSONObject("media")
+            duration += media?.optDouble("duration", 0.0) ?: 0.0
+            size += media?.optLong("fileSize", 0L) ?: 0L
+            if (cover == null) cover = card.optJSONObject("metadata")?.optJSONObject("cover")?.optString("imageL")?.takeIf { it.startsWith("http") }
+        }
+        if (chapters.isEmpty()) error("Those playlists have no tracks")
+        chapters.forEachIndexed { i, c -> c.put("key", "%02d".format(i + 1)) }
+        renumber(chapters)
+        val metadata = JSONObject().put(
+            "media", JSONObject().put("duration", duration).put("fileSize", size)
+                .put("readableFileSize", Math.round(size / 1048576.0 * 10) / 10.0)
+        )
+        cover?.let { metadata.put("cover", JSONObject().put("imageL", it)) }
+        val body = JSONObject().put("title", title)
+            .put("content", JSONObject().put("chapters", JSONArray(chapters))).put("metadata", metadata)
+        return postContent(ctx, body).optJSONObject("card")?.optString("cardId")
     }
 
     fun deleteCard(ctx: Context, cardId: String) {

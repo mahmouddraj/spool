@@ -115,3 +115,39 @@ internal fun HistoryScreen() {
         if (items.isNotEmpty()) TextButton(onClick = { History.clear(ctx); items = emptyList() }) { Text("Clear history") }
     }
 }
+
+/** Plays one track at a time in the review screen, optionally just the trimmed part. */
+class TrackPlayer(private val ctx: Context) {
+    var current by mutableStateOf<YotoFile?>(null)
+    private var mp: android.media.MediaPlayer? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun toggle(f: YotoFile, startMs: Int, endMs: Int?) {
+        val wasThis = current === f
+        stop()
+        if (wasThis) return
+        try {
+            val m = android.media.MediaPlayer()
+            m.setDataSource(ctx, f.uri)
+            m.setOnPreparedListener {
+                it.seekTo(startMs)
+                it.start()
+                if (endMs != null && endMs > startMs) handler.postDelayed({ stop() }, (endMs - startMs).toLong())
+            }
+            m.setOnCompletionListener { stop() }
+            m.setOnErrorListener { _, _, _ -> stop(); true }
+            m.prepareAsync()
+            mp = m
+            current = f
+        } catch (_: Exception) {
+            stop()
+        }
+    }
+
+    fun stop() {
+        handler.removeCallbacksAndMessages(null)
+        runCatching { mp?.release() }
+        mp = null
+        current = null
+    }
+}

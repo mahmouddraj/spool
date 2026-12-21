@@ -711,6 +711,15 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             lib.error = null
             try {
                 lib.playlists = Yoto.myPlaylists(ctx)
+                // Fill in track counts and lengths in the background
+                scope.launch(Dispatchers.IO) {
+                    lib.playlists.take(40).forEach { p ->
+                        if (p.cardId !in lib.info) {
+                            runCatching { Yoto.cardInfo(ctx, p.cardId) }.getOrNull()?.let { lib.info[p.cardId] = it }
+                            kotlinx.coroutines.delay(100)
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 lib.error = e.message
             } finally {
@@ -736,11 +745,69 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
     }
     val selected = remember { mutableStateListOf<String>() }
     var confirmDelete by remember { mutableStateOf(false) }
+    var showRename by remember { mutableStateOf(false) }
+    var showMerge by remember { mutableStateOf(false) }
+    var findText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
     fun norm(t: String) = t.trim().lowercase()
     val dupes = lib.playlists.groupBy { norm(it.title) }.filterValues { it.size > 1 }
     val dupeIds = dupes.values.flatten().map { it.cardId }.toSet()
 
+    if (showRename) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { showRename = false },
+        title = { Text("Rename ${selected.size} playlist(s)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(findText, { findText = it }, label = { Text("Find (blank adds to the start)") }, singleLine = true)
+                OutlinedTextField(replaceText, { replaceText = it }, label = { Text("Replace with") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                showRename = false
+                val ids = selected.toList()
+                val f = findText
+                val r = replaceText
+                scope.launch(Dispatchers.IO) {
+                    var failed = 0
+                    ids.forEach { id ->
+                        val p = lib.playlists.firstOrNull { it.cardId == id } ?: return@forEach
+                        val t = if (f.isBlank()) r + p.title else p.title.replace(f, r, ignoreCase = true)
+                        if (t != p.title && t.isNotBlank()) runCatching { Yoto.renameCard(ctx, id, t) }.onFailure { failed++ }
+                    }
+                    selected.clear()
+                    if (failed > 0) lib.error = "$failed couldn't be renamed"
+                    refresh()
+                }
+            }) { Text("Rename") }
+        },
+        dismissButton = { TextButton(onClick = { showRename = false }) { Text("Cancel") } }
+    )
+    if (showMerge) TextPromptDialog(
+        "Name for the merged playlist",
+        lib.playlists.firstOrNull { it.cardId == selected.firstOrNull() }?.title.orEmpty() + " (merged)",
+        onDone = { name ->
+            showMerge = false
+            val ids = selected.toList()
+            val infos = ids.mapNotNull { lib.info[it] }
+            val tracks = infos.sumOf { it.tracks }
+            val secs = infos.sumOf { it.seconds }
+            val bytes = infos.sumOf { it.bytes }
+            if (tracks > 100 || secs > 5 * 3600 || bytes > 500L * 1024 * 1024) {
+                lib.error = "Merged, that would be over Yoto's limits (100 tracks, 5 hours, 500 MB)."
+            } else {
+                deleting = true
+                scope.launch(Dispatchers.IO) {
+                    runCatching { Yoto.mergeCards(ctx, ids, name) }.onFailure { lib.error = "Couldn't merge: ${it.message}" }
+                    selected.clear()
+                    deleting = false
+                    refresh()
+                }
+            }
+        },
+        onDismiss = { showMerge = false }
+    )
     if (confirmDelete) androidx.compose.material3.AlertDialog(
         onDismissRequest = { confirmDelete = false },
         title = { Text("Delete ${selected.size} playlist(s)?") },
@@ -774,7 +841,11 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${selected.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 TextButton(onClick = { selected.clear() }) { Text("Clear") }
-                Button(onClick = { confirmDelete = true }, enabled = !deleting) { Text(if (deleting) "Deleting…" else "Delete") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { showRename = true }, enabled = !deleting) { Text("Rename") }
+                OutlinedButton(onClick = { showMerge = true }, enabled = !deleting && selected.size >= 2) { Text("Merge") }
+                Button(onClick = { confirmDelete = true }, enabled = !deleting) { Text(if (deleting) "Working…" else "Delete") }
             }
         } else {
             if (dupes.isNotEmpty()) OutlinedButton(
@@ -815,6 +886,24 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                                 color = if (p.cardId in dupeIds) MaterialTheme.colorScheme.tertiary
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            lib.info[p.cardId]?.let { inf ->
+                                val warn = when {
+                                    inf.tracks > 100 -> "over 100 tracks"
+                                    inf.seconds > 5 * 3600 -> "over 5 hours"
+                                    inf.bytes > 500L * 1024 * 1024 -> "over 500 MB"
+                                    inf.tracks >= 90 || inf.seconds > 4.5 * 3600 -> "nearly full"
+                                    else -> null
+                                }
+                                val len = inf.seconds.let { sec ->
+                                    if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec % 3600 / 60, sec % 60)
+                                    else "%d:%02d".format(sec / 60, sec % 60)
+                                }
+                                Text(
+                                    "${inf.tracks} tracks · $len" + (warn?.let { " · $it" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (warn != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Text(if (isSel) "✓" else "›", style = MaterialTheme.typography.titleLarge)
                     }

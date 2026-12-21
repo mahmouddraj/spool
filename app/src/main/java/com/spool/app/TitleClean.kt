@@ -19,6 +19,29 @@ object TitleClean {
         return s.ifBlank { title.trim() }
     }
 
+    private val NUM = Regex("""(\d+)|(\D+)""")
+
+    /** Sorts so "Chapter 2" comes before "Chapter 10". */
+    fun naturalCompare(a: String, b: String): Int {
+        val x = NUM.findAll(a.lowercase()).map { it.value }.toList()
+        val y = NUM.findAll(b.lowercase()).map { it.value }.toList()
+        for (i in 0 until minOf(x.size, y.size)) {
+            val p = x[i]; val q = y[i]
+            val c = if (p[0].isDigit() && q[0].isDigit()) p.toBigInteger().compareTo(q.toBigInteger()) else p.compareTo(q)
+            if (c != 0) return c
+        }
+        return x.size - y.size
+    }
+
+    fun addNumbers(files: List<YotoFile>) {
+        val width = if (files.size >= 10) 2 else 1
+        files.forEachIndexed { i, f -> f.title = "%0${width}d – %s".format(i + 1, LEAD.replace(f.title, "").trim()) }
+    }
+
+    fun removeNumbers(files: List<YotoFile>) {
+        files.forEach { f -> f.title = LEAD.replace(f.title, "").trim().ifBlank { f.title } }
+    }
+
     fun apply(files: List<YotoFile>) {
         val cleaned = files.map { clean(it.title) }
         var out = cleaned

@@ -46,7 +46,10 @@ object Follows {
     private val YT = Regex("youtube\\.com|youtu\\.be")
 
     fun isYoutube(link: String) = YT.containsMatchIn(link)
-    fun valid(link: String) = isYoutube(link) || SpotifyScraper.parseLink(link)?.first.let { it == "playlist" || it == "album" }
+    private fun isSpotify(link: String) = SpotifyScraper.parseLink(link) != null && link.contains("spotify")
+    fun isFeed(link: String) = !isYoutube(link) && !isSpotify(link)
+    fun valid(link: String) = link.startsWith("http") &&
+        (isYoutube(link) || isFeed(link) || SpotifyScraper.parseLink(link)?.first.let { it == "playlist" || it == "album" })
 
     fun load(ctx: Context) {
         val arr = JSONArray(prefs(ctx).getString("items", "[]"))
@@ -73,6 +76,7 @@ object Follows {
     /** Every item in the source right now, as stable keys. */
     private fun keysNow(ctx: Context, link: String): List<String> =
         if (isYoutube(link)) AudioSource.listPlaylistIds(ctx, link)
+        else if (isFeed(link)) WebAudio.feed(link, 300).files.map { it.url }
         else SpotifyScraper.fetch(http, link).tracks.map { "${it.artist}|${it.title}" }
 
     /** Starts following. Everything already in the source counts as seen, so only new items are added. */
@@ -114,9 +118,8 @@ object Follows {
     private const val PART_US = 55 * 60_000_000L
 
     /** A long video is cut at its chapters, or into equal parts, so every track fits Yoto's limit. */
-    private fun splitLong(ctx: Context, audio: File): List<YotoFile> {
+    private fun splitLong(ctx: Context, audio: File, title: String = audio.nameWithoutExtension): List<YotoFile> {
         val uri = Uri.fromFile(audio)
-        val title = audio.nameWithoutExtension
         val r = android.media.MediaMetadataRetriever()
         val dur = try {
             r.setDataSource(ctx, uri)
@@ -168,7 +171,43 @@ object Follows {
     }
 
     /** Downloads and uploads anything new for one follow. Returns how many tracks were added. */
+    private fun runFeed(ctx: Context, f: Follow, cancelled: () -> Boolean): Int {
+        val item = WebAudio.feed(f.link, 300)
+        val fresh = item.files.filter { it.url !in f.seen }.take(MAX_PER_RUN).reversed() // oldest first
+        if (fresh.isEmpty()) return 0
+        val dir = File(ctx.cacheDir, "follow/${System.nanoTime()}").apply { mkdirs() }
+        val files = ArrayList<YotoFile>()
+        val done = ArrayList<String>()
+        try {
+            for ((i, t) in fresh.withIndex()) {
+                if (cancelled()) break
+                try {
+                    val dest = File(dir, "%02d.%s".format(i + 1, t.ext))
+                    WebAudio.download(t.url, dest, cancelled)
+                    files.addAll(splitLong(ctx, dest, t.title))
+                    done.add(t.url)
+                } catch (e: java.util.concurrent.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Diag.error("follow episode", e)
+                }
+            }
+            if (files.isEmpty()) return 0
+            if (ctx.getSharedPreferences("spool_prefs", 0).getBoolean("clean_titles", true)) TitleClean.apply(files)
+            runCatching { YotoIcons.load(ctx) }
+            val offset = runCatching { Yoto.playlistTracks(ctx, f.cardId).size }.getOrDefault(0)
+            YotoIcons.autoAssign(files, numberOffset = offset)
+            Yoto.appendTracks(ctx, f.cardId, files, cancelled) { _, _ -> }
+            f.seen.addAll(done)
+            YotoLibrary.playlists = emptyList()
+        } finally {
+            dir.deleteRecursively()
+        }
+        return files.size
+    }
+
     fun run(ctx: Context, f: Follow, cancelled: () -> Boolean): Int {
+        if (isFeed(f.link)) return runFeed(ctx, f, cancelled)
         val now = keysNow(ctx, f.link)
         val fresh = now.filter { it !in f.seen }.take(MAX_PER_RUN)
         if (fresh.isEmpty()) return 0
@@ -258,11 +297,13 @@ internal fun FollowScreen(vm: MainViewModel) {
     var link by remember { mutableStateOf("") }
     var card by remember { mutableStateOf<YotoPlaylist?>(null) }
     var pick by remember { mutableStateOf(false) }
+    var findPodcast by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()) }
 
     LaunchedEffect(Unit) { Follows.load(ctx) }
+    if (findPodcast) SearchDialog(onLink = {}, onItem = { _, _ -> }, onDismiss = { findPodcast = false }, onFeed = { link = it })
     if (pick) PickPlaylistDialog(onPick = { card = it; pick = false }) { pick = false }
 
     if (!vm.yotoLoggedIn) {
@@ -271,16 +312,17 @@ internal fun FollowScreen(vm: MainViewModel) {
     }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Hint(
-            "Follow a YouTube or Spotify playlist and Spool adds new items to a Yoto playlist for you, " +
+            "Follow a YouTube playlist, Spotify playlist or podcast and Spool adds new items to a Yoto playlist for you, " +
                 "checking about every 6 hours. It needs your phone on, with battery saving not blocking Spool."
         )
         Section("Follow a playlist") {
             OutlinedTextField(
                 value = link, onValueChange = { link = it }, singleLine = true,
-                label = { Text("YouTube playlist, channel or Spotify playlist") },
+                label = { Text("YouTube, Spotify or podcast feed link") },
                 trailingIcon = { TextButton(onClick = { clipboard.getText()?.text?.let { link = it } }) { Text("Paste") } },
                 modifier = Modifier.fillMaxWidth()
             )
+            OutlinedButton(onClick = { findPodcast = true }, modifier = Modifier.fillMaxWidth()) { Text("Find a podcast") }
             OutlinedButton(onClick = { pick = true }, modifier = Modifier.fillMaxWidth()) {
                 Text(card?.let { "Adds to: ${it.title}" } ?: "Choose the Yoto playlist", maxLines = 1)
             }
