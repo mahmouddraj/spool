@@ -515,6 +515,7 @@ internal fun UploadTab(vm: MainViewModel, goToSettings: () -> Unit) {
                         it,
                         color = if (y.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                     )
+                    if (!y.success) CopyReportButton()
                 }
             }
         }

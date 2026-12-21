@@ -112,6 +112,18 @@ private fun ProgressBlock(status: String, progress: Float, onCancel: () -> Unit)
     }
 }
 
+/** Copies a text report (build, device, recent steps, last crash) for sending to whoever is fixing the app. */
+@Composable
+internal fun CopyReportButton() {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var done by remember { mutableStateOf(false) }
+    TextButton(onClick = {
+        clipboard.setText(AnnotatedString(Diag.report(ctx)))
+        done = true
+    }) { Text(if (done) "Report copied" else "Copy error report") }
+}
+
 @Composable
 internal fun NeedYoto(goToSettings: () -> Unit) {
     Card(
@@ -395,7 +407,10 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             ) { Text("Spool it", style = MaterialTheme.typography.titleMedium) }
         }
 
-        s.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        s.message?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+            CopyReportButton()
+        }
         if (!working) y.message?.let {
             Card(
                 Modifier.fillMaxWidth(),
@@ -520,6 +535,24 @@ private fun SettingsScreen(vm: MainViewModel) {
                 }
             }
             Hint("Spool matches icons to titles automatically. Numbers and letters are drawn as 16×16 pixel icons.")
+        }
+
+        Section("Support") {
+            Hint("If something goes wrong, copy the report and send it to whoever is fixing Spool. It has your build, phone model and the last steps, and no passwords or login tokens.")
+            var copied by remember { mutableStateOf(false) }
+            val clipboard = LocalClipboardManager.current
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(Diag.report(ctx)))
+                    copied = true
+                }) { Text(if (copied) "Copied" else "Copy report") }
+                OutlinedButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_TEXT, Diag.report(ctx))
+                    ctx.startActivity(Intent.createChooser(send, "Send report").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Text("Share") }
+                TextButton(onClick = { Diag.clear(ctx); copied = false }) { Text("Clear") }
+            }
         }
 
         Section("About") {
