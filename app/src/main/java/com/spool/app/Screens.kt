@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -102,7 +104,7 @@ fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) 
 }
 
 @Composable
-private fun Hint(text: String) =
+internal fun Hint(text: String) =
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
 @Composable
@@ -179,35 +181,97 @@ private fun lengthOf(ctx: Context, uri: android.net.Uri): String {
     }
 }
 
+private fun squareJpeg(ctx: Context, uri: android.net.Uri): ByteArray {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    val opts = android.graphics.BitmapFactory.Options().apply {
+        inSampleSize = if (maxOf(bounds.outWidth, bounds.outHeight) > 3000) 4 else 1
+    }
+    val bm = ctx.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+        ?: error("Couldn't read that image")
+    val side = minOf(bm.width, bm.height)
+    val crop = android.graphics.Bitmap.createBitmap(bm, (bm.width - side) / 2, (bm.height - side) / 2, side, side)
+    val out = minOf(side, 1024)
+    val scaled = android.graphics.Bitmap.createScaledBitmap(crop, out, out, true)
+    val bytes = java.io.ByteArrayOutputStream()
+    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, bytes)
+    return bytes.toByteArray()
+}
+
 /** After splitting: check the tracks, tidy them up, then send them to Yoto. */
 @Composable
 private fun ReviewBlock() {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val y = YotoState
     val s = SpoolState
+    var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
+    var showAlbums by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    iconTarget?.let { f ->
+        IconPickerDialog(f.title, { id, url -> f.setLibraryIcon(id, url) }) { iconTarget = null }
+    }
+    if (showAlbums) AlbumDialog(y.title, { b -> y.setCover(b, "image/jpeg") }) { showAlbums = false }
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) note = runCatching { y.setCover(squareJpeg(ctx, uri), "image/jpeg"); null }
+            .getOrElse { "Couldn't use that picture: ${it.message}" }
+    }
+
+    if (y.target == null) Section("Cover") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val cv = y.coverPreview
+            if (cv != null) Image(bitmap = cv, contentDescription = null, modifier = Modifier.size(72.dp))
+            else Box(Modifier.size(72.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { photo.launch("image/*") }) { Text("Photo") }
+                    OutlinedButton(onClick = { showAlbums = true }) { Text("Album art") }
+                }
+                if (cv != null) TextButton(onClick = { y.clearCover() }) { Text("Remove cover") }
+            }
+        }
+        note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Hint("Photos are cropped to a square.")
+    }
+
     Section("Check your tracks") {
-        Hint("${y.files.size} tracks are ready. Rename, reorder or remove any, then upload. Icons are picked from the final titles.")
+        Hint("${y.files.size} tracks are ready. Tap an icon to change it. Rename, reorder or remove tracks, then upload.")
         y.files.forEachIndexed { i, f ->
             val len by produceState("", f.uri) { value = withContext(Dispatchers.IO) { lengthOf(ctx, f.uri) } }
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    OutlinedTextField(
-                        value = f.title, onValueChange = { f.title = it },
-                        singleLine = true, label = { Text("Track ${i + 1}") },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(len, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { if (i > 0) y.files.add(i - 1, y.files.removeAt(i)) }, enabled = i > 0) { Text("↑") }
-                        TextButton(
-                            onClick = { if (i < y.files.size - 1) y.files.add(i + 1, y.files.removeAt(i)) },
-                            enabled = i < y.files.size - 1
-                        ) { Text("↓") }
-                        TextButton(onClick = { y.files.removeAt(i) }) { Text("Remove") }
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
+                    Box(Modifier.padding(top = 8.dp).size(40.dp).clickable { iconTarget = f }) {
+                        val pv = f.iconPreview
+                        if (pv != null) Image(
+                            bitmap = pv, contentDescription = null,
+                            modifier = Modifier.fillMaxSize(), filterQuality = FilterQuality.None
+                        ) else RemoteImage(f.iconUrl, 40.dp, crisp = true)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            value = f.title, onValueChange = { f.title = it },
+                            singleLine = true, label = { Text("Track ${i + 1}") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(len, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { if (i > 0) y.files.add(i - 1, y.files.removeAt(i)) }, enabled = i > 0) { Text("↑") }
+                            TextButton(
+                                onClick = { if (i < y.files.size - 1) y.files.add(i + 1, y.files.removeAt(i)) },
+                                enabled = i < y.files.size - 1
+                            ) { Text("↓") }
+                            TextButton(onClick = { y.files.removeAt(i) }) { Text("Remove") }
+                        }
                     }
                 }
             }
         }
+        OutlinedButton(
+            onClick = { scope.launch(Dispatchers.IO) { YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = s.reviewOffset) } },
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("Pick icons again from the titles") }
         Button(
             onClick = { SpoolService.confirm(ctx) }, enabled = y.files.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(52.dp)
@@ -293,7 +357,7 @@ private fun UpdateDialog() {
 // ---------- app shell ----------
 
 private val NAV = listOf("Spool" to "🎧", "Library" to "📚", "Tools" to "🛠", "Settings" to "⚙")
-private val TOOL_TITLES = listOf("Download music", "Split audio", "Upload files")
+private val TOOL_TITLES = listOf("Download music", "Split audio", "Upload files", "History")
 
 @Composable
 fun Screen(vm: MainViewModel) {
@@ -356,6 +420,7 @@ fun Screen(vm: MainViewModel) {
                     0 -> DownloaderTab(vm, { folderPicker.launch(null) }, { openUpload() })
                     1 -> ChapterTab(vm, { folderPicker.launch(null) }, { openUpload() })
                     2 -> UploadTab(vm) { tab = 3 }
+                    3 -> HistoryScreen()
                     else -> ToolsList { tool = it }
                 }
                 else -> SettingsScreen(vm)
@@ -627,6 +692,7 @@ private fun ToolsList(open: (Int) -> Unit) {
             "Upload files",
             if (n == 0) "Choose audio files and put them on a Yoto playlist." else "$n tracks waiting to upload."
         ) { open(2) }
+        ToolCard("History", "What was uploaded and when, with any errors.") { open(3) }
     }
 }
 

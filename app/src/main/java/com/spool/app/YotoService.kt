@@ -85,11 +85,15 @@ class YotoService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:yoto")
             .apply { acquire(6 * 60 * 60 * 1000L) }
         var finalText: String
+        var histTitle = ""
+        var histCount = 0
         try {
             val target = y.target
             val title = y.title.trim().ifEmpty { "My playlist" }
             val files = y.files.toList()
             if (files.isEmpty()) error("Add some audio first")
+            histTitle = target?.title ?: title
+            histCount = files.size
             val report = { text: String, p: Float ->
                 y.status = text
                 y.progress = p
@@ -141,6 +145,7 @@ class YotoService : Service() {
             wakeLock?.let { if (it.isHeld) it.release() }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
+        if (histCount > 0) History.add(applicationContext, histTitle, histCount, y.success, y.message ?: finalText)
         getSystemService(NotificationManager::class.java).notify(
             DONE_ID,
             NotificationCompat.Builder(this, CHANNEL)

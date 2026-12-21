@@ -328,6 +328,10 @@ object Yoto {
         }.sortedByDescending { it.updatedAt }
     }
 
+    fun deleteCard(ctx: Context, cardId: String) {
+        send(ctx, Request.Builder().url("$API/content/$cardId").delete())
+    }
+
     /** One row per chapter of a playlist. */
     fun playlistTracks(ctx: Context, cardId: String): List<YotoTrackRow> {
         val card = send(ctx, Request.Builder().url("$API/content/$cardId")).optJSONObject("card")

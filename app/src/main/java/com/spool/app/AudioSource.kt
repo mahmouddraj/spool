@@ -49,6 +49,18 @@ object AudioSource {
         return if (after != before) "Updated to $after" else "Already up to date ($after)"
     }
 
+    /** Chapters yt-dlp found for a downloaded video (from YouTube chapters or timestamps in the description). */
+    fun readChapters(audio: File): List<EmbeddedChapter> {
+        val json = audio.parentFile?.listFiles()?.firstOrNull { it.name.endsWith(".info.json") } ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONObject(json.readText()).optJSONArray("chapters") ?: return emptyList()
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                EmbeddedChapter((o.optDouble("start_time", 0.0) * 1_000_000).toLong(), o.optString("title"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
     private val AUDIO_EXT = setOf("mp3", "m4a", "webm", "opus", "ogg")
 
     /** Shell-style single quoting, because yt-dlp splits --postprocessor-args like a shell. */
@@ -76,6 +88,7 @@ object AudioSource {
             req.addOption("--embed-thumbnail")
             req.addOption("--convert-thumbnails", "jpg")
             if (meta == null) {
+                req.addOption("--write-info-json") // lets us read chapters from the description
                 req.addOption("--embed-metadata") // YouTube title/uploader
             } else {
                 // Tag with Spotify's title and artist instead of the YouTube video's

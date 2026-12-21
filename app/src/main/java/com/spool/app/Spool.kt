@@ -270,7 +270,7 @@ class SpoolService : Service() {
         try {
             s.review = false
             runCatching { YotoIcons.load(applicationContext) }
-            YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = s.reviewOffset)
+            YotoIcons.autoAssign(y.files, overwrite = false, numberOffset = s.reviewOffset) // fills gaps, keeps picks
             y.message = null
             y.success = false
             y.busy = true
@@ -357,7 +357,10 @@ class SpoolService : Service() {
                     val yt = youtubeUrl(link)
                     if (yt != null) {
                         status("${tag}Downloading audio from YouTube…", -1f, 0)
-                        val f = AudioSource.fetchUrl(applicationContext, yt, true)
+                        val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
+                            AudioSource.fetchUrl(applicationContext, yt, true)
+                        }
+                        val described = AudioSource.readChapters(f)
                         val moved = File(dir, f.name)
                         f.copyTo(moved, overwrite = true)
                         f.parentFile?.deleteRecursively()
@@ -365,17 +368,19 @@ class SpoolService : Service() {
                             autoTitle = moved.nameWithoutExtension
                             artFrom = Uri.fromFile(moved)
                         }
-                        files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled))
+                        files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled, described))
                     } else {
                         status("${tag}Reading Spotify link…", -1f, 0)
-                        val pl = SpotifyScraper.fetch(httpClient, link)
+                        val pl = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { SpotifyScraper.fetch(httpClient, link) }
                         if (n == 0) autoTitle = pl.name
                         val before = files.size
                         for ((i, t) in pl.tracks.withIndex()) {
                             if (cancelled()) throw CancellationException("cancelled")
                             status("${tag}Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
                             try {
-                                val f = AudioSource.fetch(applicationContext, t, true)
+                                val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }, tries = 2) {
+                                    AudioSource.fetch(applicationContext, t, true)
+                                }
                                 val dest = File(dir, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
                                 f.copyTo(dest, overwrite = true)
                                 f.parentFile?.deleteRecursively()
@@ -458,9 +463,12 @@ class SpoolService : Service() {
 
     // ---- splitting one long file ----
 
-    private fun splitOne(uri: Uri, title: String, work: File, cancelled: () -> Boolean): List<YotoFile> {
+    private fun splitOne(
+        uri: Uri, title: String, work: File, cancelled: () -> Boolean,
+        given: List<EmbeddedChapter> = emptyList()
+    ): List<YotoFile> {
         val dur = durationOf(uri)
-        var segs = plan(uri, title, dur, cancelled)
+        var segs = plan(uri, title, dur, cancelled, given)
 
         // Yoto allows 60 minutes per track: cut anything longer into equal parts
         var capped = false
@@ -497,7 +505,10 @@ class SpoolService : Service() {
         return out
     }
 
-    private fun plan(uri: Uri, title: String, knownDur: Long, cancelled: () -> Boolean): List<Seg> {
+    private fun plan(
+        uri: Uri, title: String, knownDur: Long, cancelled: () -> Boolean,
+        given: List<EmbeddedChapter> = emptyList()
+    ): List<Seg> {
         val s = SpoolState
         var dur = knownDur
         fun whole() = listOf(Seg(0, if (dur > 0) dur else Long.MAX_VALUE, title))
@@ -527,7 +538,8 @@ class SpoolService : Service() {
             }
             else -> {
                 status("Looking for chapters…", -1f, 1)
-                val emb = EmbeddedChapters.read(applicationContext, uri).filter { dur <= 0 || it.startUs < dur }
+                val emb = (if (given.size >= 2) given else EmbeddedChapters.read(applicationContext, uri))
+                    .filter { dur <= 0 || it.startUs < dur }
                 if (emb.size >= 2) {
                     val starts = emb.map { it.startUs }.toMutableList()
                     val titles = emb.mapIndexed { i, c -> c.title.ifBlank { "Chapter ${i + 1}" } }.toMutableList()

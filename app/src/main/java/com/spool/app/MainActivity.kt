@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -662,6 +663,7 @@ internal fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismi
     )
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: () -> Unit) {
     val ctx = LocalContext.current
@@ -698,6 +700,35 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         NeedYoto(goToSettings)
         return
     }
+    val selected = remember { mutableStateListOf<String>() }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    fun norm(t: String) = t.trim().lowercase()
+    val dupes = lib.playlists.groupBy { norm(it.title) }.filterValues { it.size > 1 }
+    val dupeIds = dupes.values.flatten().map { it.cardId }.toSet()
+
+    if (confirmDelete) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Delete ${selected.size} playlist(s)?") },
+        text = { Text("They are removed from your Yoto account. This can't be undone.") },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmDelete = false
+                deleting = true
+                val ids = selected.toList()
+                scope.launch(Dispatchers.IO) {
+                    var failed = 0
+                    ids.forEach { id -> runCatching { Yoto.deleteCard(ctx, id) }.onFailure { failed++ } }
+                    selected.clear()
+                    deleting = false
+                    if (failed > 0) lib.error = "$failed couldn't be deleted"
+                    refresh()
+                }
+            }) { Text("Delete") }
+        },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
+    )
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("My playlists (${lib.playlists.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
@@ -705,22 +736,53 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 Text(if (lib.loading) "Loading…" else "Refresh")
             }
         }
+        if (selected.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${selected.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { selected.clear() }) { Text("Clear") }
+                Button(onClick = { confirmDelete = true }, enabled = !deleting) { Text(if (deleting) "Deleting…" else "Delete") }
+            }
+        } else {
+            if (dupes.isNotEmpty()) OutlinedButton(
+                onClick = {
+                    // keep the newest of each group, select the older copies
+                    dupes.values.forEach { g -> g.drop(1).forEach { selected.add(it.cardId) } }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Select ${dupes.values.sumOf { it.size - 1 }} duplicate(s)") }
+            else if (lib.playlists.isNotEmpty()) Text(
+                "Press and hold a playlist to select several.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(lib.playlists) { p ->
-                Card(Modifier.fillMaxWidth().clickable { open = p }) {
+                val isSel = p.cardId in selected
+                fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
+                Card(
+                    Modifier.fillMaxWidth().combinedClickable(
+                        onClick = { if (selected.isNotEmpty()) toggle() else open = p },
+                        onLongClick = { toggle() }
+                    ),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         RemoteImage(p.coverUrl, 56.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.title, maxLines = 1, style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "Updated ${p.updatedAt.take(10)}",
+                                "Updated ${p.updatedAt.take(10)}" + if (p.cardId in dupeIds) " · duplicate title" else "",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (p.cardId in dupeIds) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text("›", style = MaterialTheme.typography.titleLarge)
+                        Text(if (isSel) "✓" else "›", style = MaterialTheme.typography.titleLarge)
                     }
                 }
             }
