@@ -468,12 +468,6 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     var showSearch by remember { mutableStateOf(false) }
     if (showSearch) SearchDialog(
         onLink = { s.link = it; s.fileUri = null },
-        onPlaylist = { info ->
-            val key = "🔎 ${info.name}"
-            s.picks[key] = info
-            s.link = key
-            s.fileUri = null
-        },
         onDismiss = { showSearch = false }
     )
 
@@ -515,7 +509,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             )
             OutlinedButton(
                 onClick = { showSearch = true }, enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text("Search YouTube or music") }
+            ) { Text("Search YouTube") }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()
