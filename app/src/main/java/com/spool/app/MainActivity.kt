@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        ThemePrefs.load(this)
         setContent { AppTheme { Screen(vm) } }
     }
 

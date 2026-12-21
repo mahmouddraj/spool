@@ -1,10 +1,13 @@
 package com.spool.app
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -35,9 +40,51 @@ private val SpoolColors = lightColorScheme(
     outline = Color(0xFF8A8478), outlineVariant = Color(0xFFD6D0C4)
 )
 
+private val SpoolDarkColors = darkColorScheme(
+    primary = Color(0xFFC6C1F5), onPrimary = Color(0xFF2A2559),
+    primaryContainer = Color(0xFF413C75), onPrimaryContainer = Color(0xFFE4E1FA),
+    secondary = Color(0xFFFFB59A), onSecondary = Color(0xFF561F00),
+    secondaryContainer = Color(0xFF7A3414), onSecondaryContainer = Color(0xFFFFE0D2),
+    tertiary = Color(0xFF7DD3CD), onTertiary = Color(0xFF00201E),
+    background = Color(0xFF16151F), onBackground = Color(0xFFE6E1E9),
+    surface = Color(0xFF16151F), onSurface = Color(0xFFE6E1E9),
+    surfaceVariant = Color(0xFF35323F), onSurfaceVariant = Color(0xFFC9C4D0),
+    outline = Color(0xFF938F9C), outlineVariant = Color(0xFF47444F)
+)
+
+/** The chosen look: 0 follow the phone, 1 light, 2 dark. */
+object ThemePrefs {
+    var mode by mutableStateOf(0)
+
+    fun load(ctx: Context) {
+        mode = ctx.getSharedPreferences("prefs", 0).getInt("theme", 0)
+    }
+
+    fun set(ctx: Context, m: Int) {
+        mode = m
+        ctx.getSharedPreferences("prefs", 0).edit().putInt("theme", m).apply()
+    }
+}
+
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = SpoolColors, content = content)
+    val dark = when (ThemePrefs.mode) {
+        1 -> false
+        2 -> true
+        else -> isSystemInDarkTheme()
+    }
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val c = WindowCompat.getInsetsController(window, view)
+                c.isAppearanceLightStatusBars = !dark
+                c.isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
+    MaterialTheme(colorScheme = if (dark) SpoolDarkColors else SpoolColors, content = content)
 }
 
 /** A titled card that groups related controls. */
@@ -419,6 +466,18 @@ private fun SettingsScreen(vm: MainViewModel) {
                 Hint("Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.")
             }
             vm.yotoNote?.let { Hint(it) }
+        }
+
+        Section("Appearance") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Match phone", "Light", "Dark").forEachIndexed { i, label ->
+                    FilterChip(
+                        selected = ThemePrefs.mode == i,
+                        onClick = { ThemePrefs.set(ctx, i) },
+                        label = { Text(label) }
+                    )
+                }
+            }
         }
 
         Section("Audio") {
