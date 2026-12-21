@@ -13,7 +13,7 @@ import java.io.File
 object Updater {
     private const val REPO = "mahmouddraj/spool"
 
-    class Release(val code: Long, val title: String, val apkUrl: String)
+    class Release(val code: Long, val title: String, val apkUrl: String, val notes: List<String> = emptyList())
 
     fun installedCode(ctx: Context): Long =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode
@@ -21,21 +21,34 @@ object Updater {
     /** Returns the newest release if it is newer than this install, else null. Blocking. */
     fun check(ctx: Context): Release? {
         val req = Request.Builder()
-            .url("https://api.github.com/repos/$REPO/releases/latest")
+            .url("https://api.github.com/repos/$REPO/releases?per_page=20")
             .header("Accept", "application/vnd.github+json")
             .build()
-        val json = httpClient.newCall(req).execute().use {
+        val arr = httpClient.newCall(req).execute().use {
             if (!it.isSuccessful) return null
-            JSONObject(it.body!!.string())
+            org.json.JSONArray(it.body!!.string())
         }
+        val installed = installedCode(ctx)
         // Tags look like "build-42"; the number is the app's versionCode
-        val code = json.optString("tag_name").removePrefix("build-").toLongOrNull() ?: return null
-        if (code <= installedCode(ctx)) return null
-        val assets = json.optJSONArray("assets") ?: return null
+        val newer = (0 until arr.length()).map { arr.getJSONObject(it) }
+            .mapNotNull { o -> o.optString("tag_name").removePrefix("build-").toLongOrNull()?.let { it to o } }
+            .filter { it.first > installed && !it.second.optBoolean("draft") }
+            .sortedByDescending { it.first }
+        val (code, latest) = newer.firstOrNull() ?: return null
+
+        // What changed since this install: every newer release's notes, newest first
+        val notes = LinkedHashSet<String>()
+        for ((_, o) in newer) {
+            val body = o.optString("body")
+            val lines = body.lines().map { it.trim() }.filter { it.startsWith("- ") }.map { it.removePrefix("- ").trim() }
+            if (lines.isNotEmpty()) notes.addAll(lines) else o.optString("name").takeIf { it.isNotBlank() }?.let { notes.add(it) }
+        }
+
+        val assets = latest.optJSONArray("assets") ?: return null
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
             if (a.optString("name").endsWith(".apk")) {
-                return Release(code, json.optString("name"), a.getString("browser_download_url"))
+                return Release(code, latest.optString("name"), a.getString("browser_download_url"), notes.take(10))
             }
         }
         return null

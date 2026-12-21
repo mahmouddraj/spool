@@ -110,6 +110,63 @@ object Follows {
         )
     }
 
+    private const val MAX_US = 58 * 60_000_000L // Yoto allows 60 minutes per track
+    private const val PART_US = 55 * 60_000_000L
+
+    /** A long video is cut at its chapters, or into equal parts, so every track fits Yoto's limit. */
+    private fun splitLong(ctx: Context, audio: File): List<YotoFile> {
+        val uri = Uri.fromFile(audio)
+        val title = audio.nameWithoutExtension
+        val r = android.media.MediaMetadataRetriever()
+        val dur = try {
+            r.setDataSource(ctx, uri)
+            (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { r.release() }
+        }
+        if (dur <= MAX_US) return listOf(YotoFile(title, uri))
+
+        val starts = ArrayList<Long>()
+        val names = ArrayList<String>()
+        val chapters = AudioSource.readChapters(audio).filter { it.startUs < dur }
+        if (chapters.size >= 2) {
+            if (chapters[0].startUs > 3_000_000L) { starts.add(0L); names.add("Intro") }
+            chapters.forEachIndexed { i, c ->
+                starts.add(if (i == 0 && c.startUs <= 3_000_000L) 0L else c.startUs)
+                names.add(c.title.ifBlank { "Chapter ${i + 1}" })
+            }
+        } else {
+            val n = ((dur + PART_US - 1) / PART_US).toInt()
+            val len = dur / n
+            for (i in 0 until n) { starts.add(i * len); names.add("$title, part ${i + 1}") }
+        }
+
+        class Seg(val a: Long, val b: Long, val name: String)
+        val segs = ArrayList<Seg>()
+        for (i in starts.indices) {
+            val a = starts[i]
+            val b = if (i + 1 < starts.size) starts[i + 1] else dur
+            if (b - a > MAX_US) {
+                val k = ((b - a + PART_US - 1) / PART_US).toInt()
+                val part = (b - a) / k
+                for (j in 0 until k) segs.add(Seg(a + j * part, if (j == k - 1) b else a + (j + 1) * part, "${names[i]}, part ${j + 1}"))
+            } else segs.add(Seg(a, b, names[i]))
+        }
+
+        val dir = audio.parentFile ?: return listOf(YotoFile(title, uri))
+        val out = ArrayList<YotoFile>()
+        for ((i, g) in segs.withIndex()) {
+            val tmp = File(dir, "segment.tmp")
+            val ext = ChapterEngine.cutSegment(ctx, uri, g.a, g.b, tmp)
+            val dest = File(dir, "%02d - %s.%s".format(i + 1, g.name.replace(Regex("""[\\/:*?"<>|]"""), "_"), ext))
+            tmp.renameTo(dest)
+            out.add(YotoFile(g.name, Uri.fromFile(dest)))
+        }
+        return out
+    }
+
     /** Downloads and uploads anything new for one follow. Returns how many tracks were added. */
     fun run(ctx: Context, f: Follow, cancelled: () -> Boolean): Int {
         val now = keysNow(ctx, f.link)
@@ -129,8 +186,8 @@ object Follows {
                     AudioSource.fetch(ctx, TrackInfo(title, artist), true)
                 }
                 temp.add(audio)
-                val name = if (isYoutube(f.link)) audio.nameWithoutExtension else key.substringAfter("|")
-                files.add(YotoFile(name, Uri.fromFile(audio)))
+                if (isYoutube(f.link)) files.addAll(splitLong(ctx, audio))
+                else files.add(YotoFile(key.substringAfter("|"), Uri.fromFile(audio)))
                 done.add(key)
             } catch (e: java.util.concurrent.CancellationException) {
                 throw e
@@ -139,6 +196,7 @@ object Follows {
             }
         }
         if (files.isEmpty()) return 0
+        if (ctx.getSharedPreferences("spool_prefs", 0).getBoolean("clean_titles", true)) TitleClean.apply(files)
         try {
             runCatching { YotoIcons.load(ctx) }
             val offset = runCatching { Yoto.playlistTracks(ctx, f.cardId).size }.getOrDefault(0)

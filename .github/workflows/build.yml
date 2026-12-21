@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -41,9 +43,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
+          BEFORE: ${{ github.event.before }}
           RUN: ${{ github.run_number }}
         run: |
           TITLE=$(printf '%s' "$COMMIT_MSG" | head -n1)
           [ -z "$TITLE" ] && TITLE="Spool build $RUN"
           cp app/build/outputs/apk/debug/app-debug.apk "Spool-$RUN.apk"
-          gh release create "build-$RUN" "Spool-$RUN.apk" --title "$TITLE" --notes "Automated build $RUN" --latest
+          # Notes for the in-app "What's new": one line per commit in this push
+          NOTES="- $TITLE"
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            NOTES=$(git log --pretty='- %s' "$BEFORE..HEAD")
+          fi
+          gh release create "build-$RUN" "Spool-$RUN.apk" --title "$TITLE" --notes "$NOTES" --latest

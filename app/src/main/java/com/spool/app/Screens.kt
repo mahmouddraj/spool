@@ -326,6 +326,15 @@ private fun UpdateDialog() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(r.title.ifBlank { "A new version of Spool is ready." })
+                    if (r.notes.isNotEmpty()) {
+                        Text("What's new", style = MaterialTheme.typography.labelLarge)
+                        Column(
+                            Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            r.notes.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
                     u.progress?.let { Text("Downloading… $it%") }
                     u.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -456,8 +465,21 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     }
     if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
 
+    var showSearch by remember { mutableStateOf(false) }
+    if (showSearch) SearchDialog(
+        onLink = { s.link = it; s.fileUri = null },
+        onPlaylist = { info ->
+            val key = "🔎 ${info.name}"
+            s.picks[key] = info
+            s.link = key
+            s.fileUri = null
+        },
+        onDismiss = { showSearch = false }
+    )
+
     val kind = when {
         s.fileUri != null -> "File: ${s.fileName}"
+        s.picks[s.link] != null -> "Search result: ${s.picks[s.link]!!.name} · ${s.picks[s.link]!!.tracks.size} track(s)"
         s.link.isBlank() -> null
         Regex("youtube\\.com|youtu\\.be").containsMatchIn(s.link) -> "YouTube video"
         s.link.contains("spotify") && SpotifyScraper.parseLink(s.link) != null ->
@@ -468,7 +490,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         kind == null -> null
         kind.startsWith("File") -> "file"
         kind.startsWith("YouTube") -> "youtube"
-        kind.startsWith("Spotify") -> "spotify"
+        kind.startsWith("Spotify") || kind.startsWith("Search result") -> "spotify"
         else -> null
     }
     LaunchedEffect(sourceKey) { sourceKey?.let { s.loadFor(ctx, it) } }
@@ -491,6 +513,9 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+            OutlinedButton(
+                onClick = { showSearch = true }, enabled = !working, modifier = Modifier.fillMaxWidth()
+            ) { Text("Search YouTube or music") }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()
@@ -760,6 +785,62 @@ private fun SettingsScreen(vm: MainViewModel) {
                         label = { Text(label) }
                     )
                 }
+            }
+        }
+
+        Section("Titles") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Tidy track titles")
+                    Hint("Removes things like (Official Video), [HD], track numbers and a repeated artist name.")
+                }
+                Switch(checked = SpoolState.cleanTitles, onCheckedChange = { SpoolState.cleanTitles = it; SpoolState.saveClean(ctx) })
+            }
+        }
+
+        Section("Storage") {
+            fun size(f: java.io.File): Long = if (f.isFile) f.length() else f.listFiles()?.sumOf { size(it) } ?: 0L
+            fun fmt(b: Long) = if (b >= 1_000_000) "%.1f MB".format(b / 1e6) else "%d KB".format(b / 1000)
+            var temp by remember { mutableStateOf(0L) }
+            var model by remember { mutableStateOf(0L) }
+            fun measure() {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        temp = size(ctx.cacheDir)
+                        model = ctx.filesDir.listFiles()?.filter { it.name.startsWith("vosk-model") }?.sumOf { size(it) } ?: 0L
+                    }
+                }
+            }
+            LaunchedEffect(Unit) { measure() }
+            val inUse = SpoolState.busy || YotoState.busy || SpoolState.review
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Temporary files: ${fmt(temp)}")
+                    Hint(if (inUse) "In use right now." else "Downloads and half-finished work. Safe to clear.")
+                }
+                OutlinedButton(enabled = !inUse && temp > 0, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                            Yoto.clearUploadCache(ctx)
+                        }
+                        measure()
+                    }
+                }) { Text("Clear") }
+            }
+            if (model > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Speech model: ${fmt(model)}")
+                    Hint("Used to hear chapter titles. It downloads again (~40 MB) when needed.")
+                }
+                OutlinedButton(enabled = !inUse, onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            ctx.filesDir.listFiles()?.filter { it.name.startsWith("vosk-model") }?.forEach { it.deleteRecursively() }
+                        }
+                        measure()
+                    }
+                }) { Text("Delete") }
             }
         }
 

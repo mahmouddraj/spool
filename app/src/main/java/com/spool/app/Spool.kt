@@ -50,6 +50,8 @@ object SpoolState {
 
     // Links waiting their turn, processed one after another
     val queue = mutableStateListOf<String>()
+    val picks = HashMap<String, PlaylistInfo>() // search results waiting to be spooled, keyed by their link text
+    var cleanTitles by mutableStateOf(true)    // tidy "(Official Video)" and similar from titles
     var combine by mutableStateOf(false)       // true: all queued links go into one playlist
     var chain = false                          // true while a queued run is uploading
 
@@ -62,6 +64,11 @@ object SpoolState {
 
     fun loadPrefs(ctx: Context) {
         reviewFirst = prefs(ctx).getBoolean("review_first", true)
+        cleanTitles = prefs(ctx).getBoolean("clean_titles", true)
+    }
+
+    fun saveClean(ctx: Context) {
+        prefs(ctx).edit().putBoolean("clean_titles", cleanTitles).apply()
     }
 
     fun saveReview(ctx: Context) {
@@ -354,7 +361,8 @@ class SpoolService : Service() {
                     if (cancelled()) throw CancellationException("cancelled")
                     val tag = if (links.size > 1) "Link ${n + 1}/${links.size}: " else ""
                     val dir = File(work, "link$n").apply { mkdirs() }
-                    val yt = youtubeUrl(link)
+                    val pick = s.picks[link]
+                    val yt = if (pick != null) null else youtubeUrl(link)
                     if (yt != null) {
                         status("${tag}Downloading audio from YouTube…", -1f, 0)
                         val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
@@ -371,7 +379,7 @@ class SpoolService : Service() {
                         files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled, described))
                     } else {
                         status("${tag}Reading Spotify link…", -1f, 0)
-                        val pl = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { SpotifyScraper.fetch(httpClient, link) }
+                        val pl = pick ?: Net.retry(applicationContext, cancelled, { status("$tag$it") }) { SpotifyScraper.fetch(httpClient, link) }
                         if (n == 0) autoTitle = pl.name
                         val before = files.size
                         for ((i, t) in pl.tracks.withIndex()) {
@@ -403,6 +411,7 @@ class SpoolService : Service() {
             runCatching { YotoIcons.load(applicationContext) }
             y.files.clear()
             y.files.addAll(files)
+            if (s.cleanTitles) TitleClean.apply(y.files)
             y.message = null
             y.success = false
             y.clearCover()

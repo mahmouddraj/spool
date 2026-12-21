@@ -61,6 +61,16 @@ object AudioSource {
         }.getOrDefault(emptyList())
     }
 
+    /** YouTube search results: id, title, channel, length. */
+    fun search(ctx: Context, query: String): List<List<String>> {
+        init(ctx)
+        val req = YoutubeDLRequest("ytsearch10:$query")
+        req.addOption("--flat-playlist")
+        req.addOption("--print", "%(id)s\t%(title)s\t%(channel)s\t%(duration_string)s")
+        val out = YoutubeDL.getInstance().execute(req).out
+        return out.lines().map { it.split("\t") }.filter { it.size >= 2 && it[0].matches(Regex("[A-Za-z0-9_-]{6,20}")) }
+    }
+
     /** Video ids in a YouTube playlist or channel (newest 50), without downloading anything. */
     fun listPlaylistIds(ctx: Context, url: String): List<String> {
         init(ctx)
