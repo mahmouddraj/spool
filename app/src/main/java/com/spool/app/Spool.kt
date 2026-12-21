@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
@@ -46,6 +47,45 @@ object SpoolState {
     var stage by mutableStateOf(0)             // see STAGES
     var startedMs by mutableStateOf(0L)
     var message by mutableStateOf<String?>(null)
+
+    // Links waiting their turn, processed one after another
+    val queue = mutableStateListOf<String>()
+    var chain = false                          // true while a queued run is uploading
+
+    // Pause after splitting so tracks can be checked before they go to Yoto
+    var reviewFirst by mutableStateOf(true)
+    var review by mutableStateOf(false)
+    var reviewOffset = 0
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("spool_prefs", 0)
+
+    fun loadPrefs(ctx: Context) {
+        reviewFirst = prefs(ctx).getBoolean("review_first", true)
+    }
+
+    fun saveReview(ctx: Context) {
+        prefs(ctx).edit().putBoolean("review_first", reviewFirst).apply()
+    }
+
+    /** Each kind of source (spotify, youtube, file) remembers its own split choice. */
+    fun loadFor(ctx: Context, key: String) {
+        val p = prefs(ctx)
+        if (p.contains("split_$key")) {
+            splitMode = p.getInt("split_$key", 0).coerceIn(0, 3)
+            chunkMinutes = p.getFloat("chunk_$key", chunkMinutes)
+        }
+    }
+
+    fun saveFor(ctx: Context, key: String) {
+        prefs(ctx).edit().putInt("split_$key", splitMode).putFloat("chunk_$key", chunkMinutes).apply()
+    }
+
+    fun discardReview(ctx: Context) {
+        YotoState.files.clear()
+        review = false
+        queue.clear()
+        File(ctx.cacheDir, "spool").deleteRecursively()
+    }
 
     val STAGES = listOf("Get audio", "Scan", "Split", "Icons", "Upload")
     // Rough share of the whole job that each step takes, for the overall percentage
@@ -133,6 +173,7 @@ class SpoolService : Service() {
     companion object {
         private const val ACTION_START = "start"
         private const val ACTION_CANCEL = "cancel"
+        private const val ACTION_CONFIRM = "confirm"
         private const val CHANNEL = "downloads"
         private const val NOTIF_ID = 7
         private const val DONE_ID = 8
@@ -145,6 +186,27 @@ class SpoolService : Service() {
 
         fun cancel(ctx: Context) {
             ctx.startService(Intent(ctx, SpoolService::class.java).setAction(ACTION_CANCEL))
+        }
+
+        /** The person checked the tracks: pick icons and upload. */
+        fun confirm(ctx: Context) = ContextCompat.startForegroundService(
+            ctx, Intent(ctx, SpoolService::class.java).setAction(ACTION_CONFIRM)
+        )
+
+        /** Starts the next queued link. False if there is none, or Android won't let us start from here. */
+        fun next(ctx: Context): Boolean {
+            val s = SpoolState
+            if (s.queue.isEmpty()) return false
+            s.link = s.queue.removeAt(0)
+            s.fileUri = null
+            s.title = ""
+            YotoState.target = null
+            return try {
+                start(ctx)
+                true
+            } catch (e: Exception) {
+                false
+            }
         }
     }
 
@@ -167,6 +229,13 @@ class SpoolService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> job?.cancel()
+            ACTION_CONFIRM -> if (job?.isActive != true) {
+                ServiceCompat.startForeground(
+                    this, NOTIF_ID, notification("Starting upload…"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+                job = scope.launch { confirmUpload() }
+            }
             ACTION_START -> if (job?.isActive != true) {
                 ServiceCompat.startForeground(
                     this, NOTIF_ID, notification("Starting…"),
@@ -192,6 +261,32 @@ class SpoolService : Service() {
         if (now - lastNotifMs < 1000) return
         lastNotifMs = now
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
+    }
+
+    private fun confirmUpload() {
+        val s = SpoolState
+        val y = YotoState
+        try {
+            s.review = false
+            runCatching { YotoIcons.load(applicationContext) }
+            YotoIcons.autoAssign(y.files, overwrite = true, numberOffset = s.reviewOffset)
+            y.message = null
+            y.success = false
+            y.busy = true
+            y.status = "Starting upload…"
+            y.progress = 0f
+            s.chain = true
+            if (s.startedMs == 0L) s.startedMs = System.currentTimeMillis()
+            YotoService.upload(applicationContext)
+        } catch (e: Throwable) {
+            Diag.error("spool confirm", e)
+            s.message = e.message ?: "Couldn't start the upload"
+            s.review = true
+            y.busy = false
+        } finally {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun safe(s: String) = s.replace(Regex("""[\\/:*?"<>|]"""), "_")
@@ -223,6 +318,8 @@ class SpoolService : Service() {
         s.progress = -1f
         s.stage = 0
         s.startedMs = System.currentTimeMillis()
+        s.review = false
+        if (s.fileUri == null && s.link.isBlank() && s.queue.isNotEmpty()) s.link = s.queue.removeAt(0)
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:spool")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -300,15 +397,24 @@ class SpoolService : Service() {
             } ?: 0
             YotoIcons.autoAssign(y.files, numberOffset = offset)
 
-            // Hand over to the uploader, which keeps going on its own
-            y.busy = true
-            y.status = "Starting upload…"
-            y.progress = 0f
-            YotoService.upload(applicationContext)
-            handedOff = true
-            finalText = "Uploading ${files.size} tracks to Yoto…"
+            if (s.reviewFirst) {
+                // Stop here so the tracks can be renamed, reordered or removed
+                s.review = true
+                s.reviewOffset = offset
+                finalText = "${files.size} tracks are ready to check"
+            } else {
+                // Hand over to the uploader, which keeps going on its own
+                y.busy = true
+                y.status = "Starting upload…"
+                y.progress = 0f
+                s.chain = true
+                YotoService.upload(applicationContext)
+                handedOff = true
+                finalText = "Uploading ${files.size} tracks to Yoto…"
+            }
         } catch (e: CancellationException) {
             s.message = "Cancelled"
+            s.queue.clear()
             finalText = "Cancelled"
         } catch (e: Throwable) {
             Diag.error("spool", e)

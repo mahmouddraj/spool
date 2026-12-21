@@ -80,6 +80,7 @@ class YotoService : Service() {
         y.message = null
         y.success = false
         y.progress = 0f
+        SpoolState.review = false
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:yoto")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -117,6 +118,7 @@ class YotoService : Service() {
                 finalText = "Playlist \"$title\" is on Yoto"
             }
         } catch (e: CancellationException) {
+            SpoolState.queue.clear()
             y.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
@@ -129,6 +131,13 @@ class YotoService : Service() {
         } finally {
             y.busy = false
             SpoolState.startedMs = 0L
+            // Queued links: carry on with the next one while we are still a foreground service
+            if (SpoolState.chain && y.success && SpoolState.queue.isNotEmpty()) {
+                if (!SpoolService.next(this)) {
+                    y.message = (y.message ?: "") + "\n\nThe next link in your queue is ready. Open Spool and tap Spool it."
+                }
+            }
+            SpoolState.chain = false
             wakeLock?.let { if (it.isHeld) it.release() }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }

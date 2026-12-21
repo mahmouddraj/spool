@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
         ) notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         Diag.installCrashHandler(this)
         ThemePrefs.load(this)
+        SpoolState.loadPrefs(this)
         setContent { AppTheme { Screen(vm) } }
     }
 
@@ -69,7 +70,7 @@ class MainActivity : ComponentActivity() {
     private fun handleShare(intent: Intent?, fresh: Boolean = true) {
         if (intent?.action == Intent.ACTION_SEND && fresh) {
             intent.getStringExtra(Intent.EXTRA_TEXT)?.let {
-                vm.shared(it)
+                vm.shared(Regex("""https?://\S+""").find(it)?.value ?: it)
                 intent.removeExtra(Intent.EXTRA_TEXT) // don't start again after a rotation
             }
         }

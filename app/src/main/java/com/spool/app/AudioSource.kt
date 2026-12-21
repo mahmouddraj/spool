@@ -25,8 +25,28 @@ object AudioSource {
         // Pull the newest yt-dlp so YouTube changes don't break us
         try {
             YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
+            lastUpdateMs = System.currentTimeMillis()
         } catch (_: Exception) {
         }
+    }
+
+    private var lastUpdateMs = 0L
+
+    /** Installed yt-dlp version, for the Settings screen. */
+    fun version(ctx: Context): String {
+        init(ctx)
+        return YoutubeDL.getInstance().version(ctx) ?: "unknown"
+    }
+
+    /** Checks for a newer yt-dlp right now. Returns a short message for the person. */
+    @Synchronized
+    fun updateNow(ctx: Context): String {
+        init(ctx)
+        val before = version(ctx)
+        YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
+        lastUpdateMs = System.currentTimeMillis()
+        val after = version(ctx)
+        return if (after != before) "Updated to $after" else "Already up to date ($after)"
     }
 
     private val AUDIO_EXT = setOf("mp3", "m4a", "webm", "opus", "ogg")
@@ -66,7 +86,19 @@ object AudioSource {
             }
         }
         req.addOption("-o", "${dir.absolutePath}/$template")
-        YoutubeDL.getInstance().execute(req)
+        try {
+            YoutubeDL.getInstance().execute(req)
+        } catch (e: Exception) {
+            // YouTube changes break old versions: update once (at most hourly) and try again
+            if (System.currentTimeMillis() - lastUpdateMs < 3_600_000L) throw e
+            try {
+                updateNow(ctx)
+            } catch (_: Exception) {
+                throw e
+            }
+            dir.listFiles()?.forEach { it.delete() }
+            YoutubeDL.getInstance().execute(req)
+        }
         return dir.listFiles()?.firstOrNull { it.extension in AUDIO_EXT }
             ?: error("No audio downloaded")
     }

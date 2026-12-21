@@ -165,6 +165,57 @@ private fun SpoolProgress(onCancel: () -> Unit) {
     }
 }
 
+private fun lengthOf(ctx: Context, uri: android.net.Uri): String {
+    val r = android.media.MediaMetadataRetriever()
+    return try {
+        r.setDataSource(ctx, uri)
+        val sec = (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000
+        if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec % 3600 / 60, sec % 60)
+        else "%d:%02d".format(sec / 60, sec % 60)
+    } catch (_: Exception) {
+        ""
+    } finally {
+        runCatching { r.release() }
+    }
+}
+
+/** After splitting: check the tracks, tidy them up, then send them to Yoto. */
+@Composable
+private fun ReviewBlock() {
+    val ctx = LocalContext.current
+    val y = YotoState
+    val s = SpoolState
+    Section("Check your tracks") {
+        Hint("${y.files.size} tracks are ready. Rename, reorder or remove any, then upload. Icons are picked from the final titles.")
+        y.files.forEachIndexed { i, f ->
+            val len by produceState("", f.uri) { value = withContext(Dispatchers.IO) { lengthOf(ctx, f.uri) } }
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    OutlinedTextField(
+                        value = f.title, onValueChange = { f.title = it },
+                        singleLine = true, label = { Text("Track ${i + 1}") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(len, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { if (i > 0) y.files.add(i - 1, y.files.removeAt(i)) }, enabled = i > 0) { Text("↑") }
+                        TextButton(
+                            onClick = { if (i < y.files.size - 1) y.files.add(i + 1, y.files.removeAt(i)) },
+                            enabled = i < y.files.size - 1
+                        ) { Text("↓") }
+                        TextButton(onClick = { y.files.removeAt(i) }) { Text("Remove") }
+                    }
+                }
+            }
+        }
+        Button(
+            onClick = { SpoolService.confirm(ctx) }, enabled = y.files.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) { Text("Upload ${y.files.size} tracks") }
+        TextButton(onClick = { s.discardReview(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Discard") }
+    }
+}
+
 /** Copies a text report (build, device, recent steps, last crash) for sending to whoever is fixing the app. */
 @Composable
 internal fun CopyReportButton() {
@@ -347,6 +398,14 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             "Spotify ${SpotifyScraper.parseLink(s.link)!!.first}"
         else -> "That isn't a Spotify or YouTube link"
     }
+    val sourceKey = when {
+        kind == null -> null
+        kind.startsWith("File") -> "file"
+        kind.startsWith("YouTube") -> "youtube"
+        kind.startsWith("Spotify") -> "spotify"
+        else -> null
+    }
+    LaunchedEffect(sourceKey) { sourceKey?.let { s.loadFor(ctx, it) } }
     val splitName = listOf("Auto split", "Songs only", "Every ${s.chunkMinutes.toInt()} min", "No split")[s.splitMode]
 
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -375,6 +434,25 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                     it, style = MaterialTheme.typography.labelLarge,
                     color = if (it.startsWith("That")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                 )
+            }
+            if (s.fileUri == null && s.link.isNotBlank() && sourceKey != null) {
+                OutlinedButton(
+                    onClick = { s.queue.add(s.link.trim()); s.link = "" },
+                    enabled = !s.busy, modifier = Modifier.fillMaxWidth()
+                ) { Text("Add to queue and paste another") }
+            }
+            if (s.queue.isNotEmpty()) {
+                Text("Queue (${s.queue.size})", style = MaterialTheme.typography.labelLarge)
+                s.queue.forEachIndexed { i, l ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${i + 1}. " + l.removePrefix("https://").removePrefix("www."),
+                            Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall
+                        )
+                        TextButton(onClick = { s.queue.removeAt(i) }, enabled = !s.busy) { Text("Remove") }
+                    }
+                }
+                Hint("Each link becomes its own playlist, one after another.")
             }
         }
 
@@ -422,7 +500,8 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                         val shown = if (moreSplit || s.splitMode == 1) listOf(0, 1, 2, 3) else listOf(0, 2, 3)
                         shown.forEach { i ->
                             FilterChip(
-                                selected = s.splitMode == i, onClick = { s.splitMode = i },
+                                selected = s.splitMode == i,
+                                onClick = { s.splitMode = i; sourceKey?.let { k -> s.saveFor(ctx, k) } },
                                 enabled = !working, label = { Text(labels[i]) }
                             )
                         }
@@ -441,8 +520,21 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                     )
                     if (s.splitMode == 2) Slider(
                         value = s.chunkMinutes, onValueChange = { s.chunkMinutes = it.toInt().toFloat() },
+                        onValueChangeFinished = { sourceKey?.let { k -> s.saveFor(ctx, k) } },
                         valueRange = 1f..60f, steps = 58, enabled = !working
                     )
+                    sourceKey?.let { Hint("Your split choice is remembered for ${if (it == "file") "files" else "$it links"}.") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Check tracks before upload")
+                            Hint("Rename, reorder or remove tracks first.")
+                        }
+                        Switch(
+                            checked = s.reviewFirst,
+                            onCheckedChange = { s.reviewFirst = it; s.saveReview(ctx) },
+                            enabled = !working
+                        )
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Even out volume")
@@ -461,11 +553,17 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         when {
             s.busy -> SpoolProgress { SpoolService.cancel(ctx) }
             y.busy -> SpoolProgress { YotoService.cancel(ctx) }
+            s.review && y.files.isNotEmpty() -> ReviewBlock()
             else -> Button(
                 onClick = { SpoolService.start(ctx) },
-                enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null),
+                enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null || s.queue.isNotEmpty()),
                 modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) { Text("Spool it", style = MaterialTheme.typography.titleMedium) }
+            ) {
+                Text(
+                    "Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
         }
 
         s.message?.let {
@@ -596,6 +694,54 @@ private fun SettingsScreen(vm: MainViewModel) {
                 }
             }
             Hint("Spool matches icons to titles automatically. Numbers and letters are drawn as 16×16 pixel icons.")
+        }
+
+        Section("YouTube downloader") {
+            var version by remember { mutableStateOf("…") }
+            var note by remember { mutableStateOf<String?>(null) }
+            var checking by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+                version = withContext(Dispatchers.IO) { runCatching { AudioSource.version(ctx) }.getOrDefault("not loaded yet") }
+            }
+            Hint("Version $version. It updates itself when a download fails, since YouTube changes often.")
+            OutlinedButton(
+                enabled = !checking,
+                onClick = {
+                    checking = true
+                    note = null
+                    scope.launch {
+                        note = withContext(Dispatchers.IO) {
+                            runCatching { AudioSource.updateNow(ctx) }.getOrElse { "Couldn't check: ${it.message}" }
+                        }
+                        version = withContext(Dispatchers.IO) { runCatching { AudioSource.version(ctx) }.getOrDefault(version) }
+                        checking = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(if (checking) "Checking…" else "Check for update") }
+            note?.let { Hint(it) }
+        }
+
+        Section("Backup") {
+            var note by remember { mutableStateOf<String?>(null) }
+            val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                if (uri != null) {
+                    note = runCatching { Backup.export(ctx, uri); "Settings saved." }
+                        .getOrElse { "Couldn't save: ${it.message}" }
+                }
+            }
+            val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    note = runCatching { "Restored ${Backup.import(ctx, uri)} settings." }
+                        .getOrElse { "Couldn't restore: ${it.message}" }
+                }
+            }
+            Hint("Saves theme, audio options and remembered split choices. Your Yoto login and folder aren't included, so you sign in again after a reinstall.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { exporter.launch("spool-settings.json") }) { Text("Export") }
+                OutlinedButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }) { Text("Import") }
+            }
+            note?.let { Hint(it) }
         }
 
         Section("Support") {

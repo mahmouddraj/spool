@@ -19,21 +19,15 @@ android {
     }
 
     signingConfigs {
-        // Fixed key so each build can update the previous one
-        getByName("debug") {
-            val secretKey = file("release.keystore") // written by CI from a private GitHub secret
-            val pw = System.getenv("SIGNING_PASSWORD")
-            if (secretKey.exists() && !pw.isNullOrBlank()) {
+        // CI writes the private key from GitHub secrets. Without it, Gradle uses its own default debug key.
+        val secretKey = file("release.keystore")
+        val pw = System.getenv("SIGNING_PASSWORD")
+        if (secretKey.exists() && !pw.isNullOrBlank()) {
+            getByName("debug") {
                 storeFile = secretKey
                 storePassword = pw
                 keyAlias = "spool"
                 keyPassword = pw
-            } else {
-                // Shared fallback key, only used when the secret isn't set up
-                storeFile = file("spool-debug.keystore")
-                storePassword = "android"
-                keyAlias = "androiddebugkey"
-                keyPassword = "android"
             }
         }
     }
