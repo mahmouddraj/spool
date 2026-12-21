@@ -65,7 +65,7 @@ private fun ProgressBlock(status: String, progress: Float, onCancel: () -> Unit)
 }
 
 @Composable
-private fun NeedYoto(goToSettings: () -> Unit) {
+internal fun NeedYoto(goToSettings: () -> Unit) {
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
