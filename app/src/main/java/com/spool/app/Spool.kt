@@ -341,6 +341,7 @@ class SpoolService : Service() {
             val files = ArrayList<YotoFile>()
             var autoTitle = ""
             var artFrom: Uri? = null
+            var coverUrl: String? = null
 
             val local = s.fileUri
             if (local != null) {
@@ -363,6 +364,8 @@ class SpoolService : Service() {
                     val dir = File(work, "link$n").apply { mkdirs() }
                     val pick = s.picks[link]
                     val yt = if (pick != null) null else youtubeUrl(link)
+                    val archive = if (pick != null || yt != null) null else WebAudio.archiveId(link)
+                    val direct = if (pick != null || yt != null || archive != null) null else WebAudio.direct(link)
                     if (yt != null) {
                         status("${tag}Downloading audio from YouTube…", -1f, 0)
                         val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
@@ -377,6 +380,41 @@ class SpoolService : Service() {
                             artFrom = Uri.fromFile(moved)
                         }
                         files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled, described))
+                    } else if (archive != null) {
+                        status("${tag}Reading the Internet Archive item…", -1f, 0)
+                        val item = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.archiveItem(archive) }
+                        if (n == 0) {
+                            autoTitle = item.title
+                            coverUrl = "https://archive.org/services/img/$archive"
+                        }
+                        val before = files.size
+                        if (item.files.size == 1) {
+                            val t = item.files[0]
+                            val dest = File(dir, "download.${t.ext}")
+                            status("${tag}Downloading ${item.title}…", -1f, 0)
+                            Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                            files.addAll(splitOne(Uri.fromFile(dest), item.title, dir, cancelled))
+                        } else {
+                            for ((i, t) in item.files.withIndex()) {
+                                if (cancelled()) throw CancellationException("cancelled")
+                                status("${tag}Downloading ${i + 1}/${item.files.size}: ${t.title}", i / item.files.size.toFloat(), 0)
+                                val dest = File(dir, "%03d.%s".format(i + 1, t.ext))
+                                Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                                files.add(YotoFile(t.title, Uri.fromFile(dest)))
+                            }
+                        }
+                        if (n == 0 && files.size > before) artFrom = files[before].uri
+                    } else if (direct != null) {
+                        status("${tag}Downloading the audio file…", -1f, 0)
+                        val name = runCatching { java.net.URLDecoder.decode(direct.substringBefore('?').substringAfterLast('/'), "UTF-8") }
+                            .getOrDefault("audio.mp3")
+                        val dest = File(dir, safe(name))
+                        Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(direct, dest, cancelled) }
+                        if (n == 0) {
+                            autoTitle = dest.nameWithoutExtension
+                            artFrom = Uri.fromFile(dest)
+                        }
+                        files.addAll(splitOne(Uri.fromFile(dest), dest.nameWithoutExtension, dir, cancelled))
                     } else {
                         status("${tag}Reading Spotify link…", -1f, 0)
                         val pl = pick ?: Net.retry(applicationContext, cancelled, { status("$tag$it") }) { SpotifyScraper.fetch(httpClient, link) }
@@ -419,6 +457,9 @@ class SpoolService : Service() {
                 y.title = s.title.trim().ifBlank { autoTitle.ifBlank { "My playlist" } }
                 artFrom?.let { u ->
                     ImageCache.embeddedArt(applicationContext, u)?.let { runCatching { y.setCover(it, "image/jpeg") } }
+                }
+                if (y.coverBytes == null) coverUrl?.let { u ->
+                    runCatching { WebAudio.bytes(u) }.getOrNull()?.let { runCatching { y.setCover(it, "image/jpeg") } }
                 }
             }
             val offset = y.target?.let {

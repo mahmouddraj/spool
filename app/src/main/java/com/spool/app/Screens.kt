@@ -478,13 +478,16 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         Regex("youtube\\.com|youtu\\.be").containsMatchIn(s.link) -> "YouTube video"
         s.link.contains("spotify") && SpotifyScraper.parseLink(s.link) != null ->
             "Spotify ${SpotifyScraper.parseLink(s.link)!!.first}"
-        else -> "That isn't a Spotify or YouTube link"
+        WebAudio.archiveId(s.link) != null -> "Internet Archive item"
+        WebAudio.direct(s.link) != null -> "Audio file link"
+        else -> "That isn't a Spotify, YouTube, Internet Archive or audio file link"
     }
     val sourceKey = when {
         kind == null -> null
         kind.startsWith("File") -> "file"
         kind.startsWith("YouTube") -> "youtube"
         kind.startsWith("Spotify") || kind.startsWith("Search result") -> "spotify"
+        kind.startsWith("Internet Archive") || kind.startsWith("Audio file") -> "web"
         else -> null
     }
     LaunchedEffect(sourceKey) { sourceKey?.let { s.loadFor(ctx, it) } }
@@ -497,7 +500,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             OutlinedTextField(
                 value = s.link,
                 onValueChange = { s.link = it; if (it.isNotBlank()) s.fileUri = null },
-                label = { Text("Spotify or YouTube link") },
+                label = { Text("Link: Spotify, YouTube, Internet Archive or audio file") },
                 singleLine = true, enabled = !working,
                 trailingIcon = {
                     TextButton(
@@ -509,7 +512,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             )
             OutlinedButton(
                 onClick = { showSearch = true }, enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text("Search YouTube") }
+            ) { Text("Search YouTube or free audio") }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()

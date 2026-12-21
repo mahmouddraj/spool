@@ -66,7 +66,8 @@ class MainActivity : ComponentActivity() {
         val clip = getSystemService(android.content.ClipboardManager::class.java).primaryClip
         val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
         val url = Regex("""https?://\S+""").find(text)?.value
-        val ok = url != null && (Regex("youtube\\.com|youtu\\.be").containsMatchIn(url) || SpotifyScraper.parseLink(url) != null)
+        val ok = url != null && (Regex("youtube\\.com|youtu\\.be").containsMatchIn(url) || SpotifyScraper.parseLink(url) != null ||
+            WebAudio.archiveId(url) != null || WebAudio.direct(url) != null)
         fun say(m: String) = android.widget.Toast.makeText(this, m, android.widget.Toast.LENGTH_LONG).show()
         when {
             !ok -> say("Copy a Spotify or YouTube link first")
