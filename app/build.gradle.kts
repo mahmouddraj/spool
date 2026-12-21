@@ -21,10 +21,20 @@ android {
     signingConfigs {
         // Fixed key so each build can update the previous one
         getByName("debug") {
-            storeFile = file("spool-debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            val secretKey = file("release.keystore") // written by CI from a private GitHub secret
+            val pw = System.getenv("SIGNING_PASSWORD")
+            if (secretKey.exists() && !pw.isNullOrBlank()) {
+                storeFile = secretKey
+                storePassword = pw
+                keyAlias = "spool"
+                keyPassword = pw
+            } else {
+                // Shared fallback key, only used when the secret isn't set up
+                storeFile = file("spool-debug.keystore")
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
