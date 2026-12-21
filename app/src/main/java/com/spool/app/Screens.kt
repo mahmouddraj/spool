@@ -323,6 +323,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     val y = YotoState
     var showPick by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
+    var moreSplit by remember { mutableStateOf(false) }
     val working = s.busy || y.busy
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -346,7 +347,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             "Spotify ${SpotifyScraper.parseLink(s.link)!!.first}"
         else -> "That isn't a Spotify or YouTube link"
     }
-    val splitName = listOf("Auto split", "Songs", "Every ${s.chunkMinutes.toInt()} min", "No split")[s.splitMode]
+    val splitName = listOf("Auto split", "Songs only", "Every ${s.chunkMinutes.toInt()} min", "No split")[s.splitMode]
 
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!vm.yotoLoggedIn) NeedYoto(goToSettings)
@@ -416,12 +417,19 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 if (showOptions) {
                     Text("Split into tracks", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Auto", "Songs", "Fixed length", "Don't split").forEachIndexed { i, label ->
+                        val labels = listOf("Auto", "Songs only", "Fixed length", "Don't split")
+                        // Songs only is tucked behind "More", since Auto already falls back to songs
+                        val shown = if (moreSplit || s.splitMode == 1) listOf(0, 1, 2, 3) else listOf(0, 2, 3)
+                        shown.forEach { i ->
                             FilterChip(
                                 selected = s.splitMode == i, onClick = { s.splitMode = i },
-                                enabled = !working, label = { Text(label) }
+                                enabled = !working, label = { Text(labels[i]) }
                             )
                         }
+                        if (shown.size < 4) FilterChip(
+                            selected = false, onClick = { moreSplit = true },
+                            enabled = !working, label = { Text("More ▾") }
+                        )
                     }
                     Hint(
                         when (s.splitMode) {
