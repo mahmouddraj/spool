@@ -128,6 +128,7 @@ class YotoService : Service() {
             finalText = e.message ?: "Something went wrong"
         } finally {
             y.busy = false
+            SpoolState.startedMs = 0L
             wakeLock?.let { if (it.isHeld) it.release() }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }

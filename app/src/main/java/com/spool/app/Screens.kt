@@ -6,7 +6,9 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -107,7 +109,58 @@ private fun Hint(text: String) =
 private fun ProgressBlock(status: String, progress: Float, onCancel: () -> Unit) {
     Section {
         Text(status)
-        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        if (progress < 0f) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+    }
+}
+
+private fun clock(ms: Long): String {
+    val sec = (ms / 1000).coerceAtLeast(0)
+    return "%d:%02d".format(sec / 60, sec % 60)
+}
+
+/** Step tracker for the one-click pipeline: which step it is on, how far along, and how long it has taken. */
+@Composable
+private fun SpoolProgress(onCancel: () -> Unit) {
+    val s = SpoolState
+    val y = YotoState
+    val uploading = !s.busy && y.busy
+    val stage = if (uploading) 4 else s.stage
+    val within = if (uploading) y.progress else s.progress
+    val text = if (uploading) y.status else s.status
+    val overall = s.overall(stage, within.coerceAtLeast(0f))
+
+    val localStart = remember { System.currentTimeMillis() }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val elapsed = now - (if (s.startedMs > 0) s.startedMs else localStart)
+
+    Section {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Step ${stage + 1} of ${s.STAGES.size}: ${s.STAGES[stage]}", style = MaterialTheme.typography.titleSmall)
+            Text("${(overall * 100).toInt()}%  ·  ${clock(elapsed)}", style = MaterialTheme.typography.titleSmall)
+        }
+        // One segment per step: done, current, or still to come
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            s.STAGES.forEachIndexed { i, _ ->
+                Box(
+                    Modifier.weight(1f).height(6.dp).background(
+                        if (i <= stage) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        RoundedCornerShape(3.dp)
+                    )
+                )
+            }
+        }
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+        if (within < 0f) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        else LinearProgressIndicator(progress = { within.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
     }
 }
@@ -398,8 +451,8 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         }
 
         when {
-            s.busy -> ProgressBlock(s.status, s.progress) { SpoolService.cancel(ctx) }
-            y.busy -> ProgressBlock(y.status, y.progress) { YotoService.cancel(ctx) }
+            s.busy -> SpoolProgress { SpoolService.cancel(ctx) }
+            y.busy -> SpoolProgress { YotoService.cancel(ctx) }
             else -> Button(
                 onClick = { SpoolService.start(ctx) },
                 enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null),

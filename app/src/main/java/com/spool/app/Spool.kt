@@ -42,8 +42,21 @@ object SpoolState {
     var chunkMinutes by mutableStateOf(10f)
     var busy by mutableStateOf(false)
     var status by mutableStateOf("")
-    var progress by mutableStateOf(0f)
+    var progress by mutableStateOf(0f)         // 0..1 within the current step, or -1 when unknown
+    var stage by mutableStateOf(0)             // see STAGES
+    var startedMs by mutableStateOf(0L)
     var message by mutableStateOf<String?>(null)
+
+    val STAGES = listOf("Get audio", "Scan", "Split", "Icons", "Upload")
+    // Rough share of the whole job that each step takes, for the overall percentage
+    private val weights = floatArrayOf(0.20f, 0.25f, 0.20f, 0.05f, 0.30f)
+
+    /** Overall progress 0..1 across all steps. */
+    fun overall(stage: Int, within: Float): Float {
+        val st = stage.coerceIn(0, weights.size - 1)
+        val before = (0 until st).sumOf { weights[it].toDouble() }.toFloat()
+        return (before + weights[st] * within.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    }
 }
 
 class EmbeddedChapter(val startUs: Long, val title: String)
@@ -170,9 +183,10 @@ class SpoolService : Service() {
         super.onDestroy()
     }
 
-    private fun status(text: String, progress: Float? = null) {
+    private fun status(text: String, progress: Float? = null, stage: Int? = null) {
         Diag.step("spool: $text")
         SpoolState.status = text
+        if (stage != null) SpoolState.stage = stage
         if (progress != null) SpoolState.progress = progress
         val now = System.currentTimeMillis()
         if (now - lastNotifMs < 1000) return
@@ -206,7 +220,9 @@ class SpoolService : Service() {
         val cancelled = { !self.isActive }
         s.busy = true
         s.message = null
-        s.progress = 0f
+        s.progress = -1f
+        s.stage = 0
+        s.startedMs = System.currentTimeMillis()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:spool")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -231,7 +247,7 @@ class SpoolService : Service() {
                 if (link.isEmpty()) error("Paste a link or choose a file first")
                 val yt = youtubeUrl(link)
                 if (yt != null) {
-                    status("Downloading audio from YouTube…", 0f)
+                    status("Downloading audio from YouTube…", -1f, 0)
                     val f = AudioSource.fetchUrl(applicationContext, yt, true)
                     val moved = File(work, f.name)
                     f.copyTo(moved, overwrite = true)
@@ -240,13 +256,13 @@ class SpoolService : Service() {
                     artFrom = Uri.fromFile(moved)
                     files.addAll(splitOne(Uri.fromFile(moved), autoTitle, work, cancelled))
                 } else {
-                    status("Reading Spotify link…", 0f)
+                    status("Reading Spotify link…", -1f, 0)
                     val pl = SpotifyScraper.fetch(httpClient, link)
                     autoTitle = pl.name
                     var failed = 0
                     for ((i, t) in pl.tracks.withIndex()) {
                         if (cancelled()) throw CancellationException("cancelled")
-                        status("Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat())
+                        status("Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
                         try {
                             val f = AudioSource.fetch(applicationContext, t, true)
                             val dest = File(work, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
@@ -266,7 +282,7 @@ class SpoolService : Service() {
             }
             if (cancelled()) throw CancellationException("cancelled")
 
-            status("Choosing icons and cover…", 0.95f)
+            status("Choosing icons and cover…", -1f, 3)
             runCatching { YotoIcons.load(applicationContext) }
             y.files.clear()
             y.files.addAll(files)
@@ -300,6 +316,7 @@ class SpoolService : Service() {
             finalText = s.message!!
         } finally {
             s.busy = false
+            if (!handedOff) s.startedMs = 0L
             wakeLock?.let { if (it.isHeld) it.release() }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
@@ -349,7 +366,7 @@ class SpoolService : Service() {
         val out = ArrayList<YotoFile>()
         for ((i, g) in segs.withIndex()) {
             if (cancelled()) throw CancellationException("cancelled")
-            status("Cutting ${i + 1}/${segs.size}: ${g.title}", 0.5f + 0.45f * i / segs.size)
+            status("Cutting ${i + 1}/${segs.size}: ${g.title}", i / segs.size.toFloat(), 2)
             val tmp = File(work, "segment.tmp")
             val ext = ChapterEngine.cutSegment(applicationContext, uri, g.startUs, g.endUs, tmp)
             val dest = File(work, "%02d - %s.%s".format(i + 1, safe(g.title), ext))
@@ -381,14 +398,14 @@ class SpoolService : Service() {
                 else fromStarts((0 until n).map { it * chunk }, (0 until n).map { "Part ${it + 1}" })
             }
             1 -> {
-                status("Listening for silences…", 0f)
-                val (d, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) { status("Listening for silences…", it * 0.5f) }
+                status("Listening for silences…", 0f, 1)
+                val (d, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) { status("Listening for silences…", it * 0.95f, 1) }
                 if (dur <= 0) dur = d
                 val cuts = ChapterEngine.songCuts(ChapterEngine.findPauses(rms, 1500, 2000), dur)
                 if (cuts.size < 2) whole() else fromStarts(cuts, cuts.indices.map { "Track %02d".format(it + 1) })
             }
             else -> {
-                status("Looking for chapters…", 0f)
+                status("Looking for chapters…", -1f, 1)
                 val emb = EmbeddedChapters.read(applicationContext, uri).filter { dur <= 0 || it.startUs < dur }
                 if (emb.size >= 2) {
                     val starts = emb.map { it.startUs }.toMutableList()
@@ -402,8 +419,8 @@ class SpoolService : Service() {
                     return fromStarts(starts, titles)
                 }
                 if (dur in 1 until 8 * 60_000_000L) return whole() // a single song or short clip stays one track
-                status("Scanning for pauses…", 0f)
-                val (d, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) { status("Scanning for pauses…", it * 0.25f) }
+                status("Scanning for pauses…", 0f, 1)
+                val (d, rms) = ChapterEngine.scan(applicationContext, uri, cancelled) { status("Scanning for pauses…", it * 0.4f, 1) }
                 if (dur <= 0) dur = d
 
                 // Long audio: try spoken chapter titles first ("Chapter 3")
@@ -415,7 +432,7 @@ class SpoolService : Service() {
                             applicationContext, uri, model,
                             listOf(0L) + pauses.map { it.speechStartUs }, cancelled
                         ) { done, total ->
-                            status("Listening for chapter titles… $done/$total", 0.25f + 0.25f * done / total.toFloat())
+                            status("Listening for chapter titles… $done/$total", 0.4f + 0.5f * done / total.toFloat(), 1)
                         }
                     } finally {
                         model.close()
@@ -436,7 +453,7 @@ class SpoolService : Service() {
                 }
 
                 // No chapters found: treat it as a mix or album and cut at the silences between songs
-                status("Looking for songs…", 0.5f)
+                status("Looking for songs…", 0.95f, 1)
                 val cuts = ChapterEngine.songCuts(ChapterEngine.findPauses(rms, 1500, 2000), dur)
                 if (cuts.size < 2) whole() else fromStarts(cuts, cuts.indices.map { "Track %02d".format(it + 1) })
             }
@@ -459,7 +476,11 @@ class SpoolService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("Spooling")
             .setContentText(text)
-            .setProgress(100, (SpoolState.progress * 100).toInt(), false)
+            .setProgress(
+                100,
+                (SpoolState.overall(SpoolState.stage, SpoolState.progress.coerceAtLeast(0f)) * 100).toInt(),
+                SpoolState.progress < 0f
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openApp())
