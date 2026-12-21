@@ -50,6 +50,7 @@ object SpoolState {
 
     // Links waiting their turn, processed one after another
     val queue = mutableStateListOf<String>()
+    var combine by mutableStateOf(false)       // true: all queued links go into one playlist
     var chain = false                          // true while a queued run is uploading
 
     // Pause after splitting so tracks can be checked before they go to Yoto
@@ -340,42 +341,56 @@ class SpoolService : Service() {
                 artFrom = local
                 files.addAll(splitOne(local, autoTitle, work, cancelled))
             } else {
-                val link = s.link.trim()
-                if (link.isEmpty()) error("Paste a link or choose a file first")
-                val yt = youtubeUrl(link)
-                if (yt != null) {
-                    status("Downloading audio from YouTube…", -1f, 0)
-                    val f = AudioSource.fetchUrl(applicationContext, yt, true)
-                    val moved = File(work, f.name)
-                    f.copyTo(moved, overwrite = true)
-                    f.parentFile?.deleteRecursively()
-                    autoTitle = moved.nameWithoutExtension
-                    artFrom = Uri.fromFile(moved)
-                    files.addAll(splitOne(Uri.fromFile(moved), autoTitle, work, cancelled))
-                } else {
-                    status("Reading Spotify link…", -1f, 0)
-                    val pl = SpotifyScraper.fetch(httpClient, link)
-                    autoTitle = pl.name
-                    var failed = 0
-                    for ((i, t) in pl.tracks.withIndex()) {
-                        if (cancelled()) throw CancellationException("cancelled")
-                        status("Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
-                        try {
-                            val f = AudioSource.fetch(applicationContext, t, true)
-                            val dest = File(work, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
-                            f.copyTo(dest, overwrite = true)
-                            f.parentFile?.deleteRecursively()
-                            files.add(YotoFile(t.title, Uri.fromFile(dest)))
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            failed++
-                        }
-                    }
-                    if (files.isEmpty()) error("None of the tracks could be downloaded")
-                    if (failed > 0) s.message = "$failed track(s) couldn't be found and were skipped."
-                    artFrom = files.first().uri
+                val first = s.link.trim()
+                if (first.isEmpty()) error("Paste a link or choose a file first")
+                // "One playlist" mode folds every queued link into this run
+                val links = arrayListOf(first)
+                if (s.combine) {
+                    links.addAll(s.queue)
+                    s.queue.clear()
                 }
+                var failed = 0
+                for ((n, link) in links.withIndex()) {
+                    if (cancelled()) throw CancellationException("cancelled")
+                    val tag = if (links.size > 1) "Link ${n + 1}/${links.size}: " else ""
+                    val dir = File(work, "link$n").apply { mkdirs() }
+                    val yt = youtubeUrl(link)
+                    if (yt != null) {
+                        status("${tag}Downloading audio from YouTube…", -1f, 0)
+                        val f = AudioSource.fetchUrl(applicationContext, yt, true)
+                        val moved = File(dir, f.name)
+                        f.copyTo(moved, overwrite = true)
+                        f.parentFile?.deleteRecursively()
+                        if (n == 0) {
+                            autoTitle = moved.nameWithoutExtension
+                            artFrom = Uri.fromFile(moved)
+                        }
+                        files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled))
+                    } else {
+                        status("${tag}Reading Spotify link…", -1f, 0)
+                        val pl = SpotifyScraper.fetch(httpClient, link)
+                        if (n == 0) autoTitle = pl.name
+                        val before = files.size
+                        for ((i, t) in pl.tracks.withIndex()) {
+                            if (cancelled()) throw CancellationException("cancelled")
+                            status("${tag}Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
+                            try {
+                                val f = AudioSource.fetch(applicationContext, t, true)
+                                val dest = File(dir, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
+                                f.copyTo(dest, overwrite = true)
+                                f.parentFile?.deleteRecursively()
+                                files.add(YotoFile(t.title, Uri.fromFile(dest)))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                failed++
+                            }
+                        }
+                        if (n == 0 && files.size > before) artFrom = files[before].uri
+                    }
+                }
+                if (files.isEmpty()) error("None of the tracks could be downloaded")
+                if (failed > 0) s.message = "$failed track(s) couldn't be found and were skipped."
             }
             if (cancelled()) throw CancellationException("cancelled")
 

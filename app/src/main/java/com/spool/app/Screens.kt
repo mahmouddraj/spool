@@ -452,7 +452,20 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                         TextButton(onClick = { s.queue.removeAt(i) }, enabled = !s.busy) { Text("Remove") }
                     }
                 }
-                Hint("Each link becomes its own playlist, one after another.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !s.combine, onClick = { s.combine = false },
+                        enabled = !working, label = { Text("Separate playlists") }
+                    )
+                    FilterChip(
+                        selected = s.combine, onClick = { s.combine = true },
+                        enabled = !working, label = { Text("One playlist") }
+                    )
+                }
+                Hint(
+                    if (s.combine) "Every link is added to the same playlist, in this order."
+                    else "Each link becomes its own playlist, one after another."
+                )
             }
         }
 
