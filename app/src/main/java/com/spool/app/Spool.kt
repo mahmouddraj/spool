@@ -171,6 +171,7 @@ class SpoolService : Service() {
     }
 
     private fun status(text: String, progress: Float? = null) {
+        Diag.step("spool: $text")
         SpoolState.status = text
         if (progress != null) SpoolState.progress = progress
         val now = System.currentTimeMillis()
@@ -294,6 +295,7 @@ class SpoolService : Service() {
             s.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
+            Diag.error("spool", e)
             s.message = e.message ?: "Something went wrong"
             finalText = s.message!!
         } finally {

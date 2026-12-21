@@ -124,6 +124,7 @@ class DownloadService : Service() {
                     row.status = Status.Pending
                     throw e
                 } catch (e: Exception) {
+                    Diag.error("download ${row.track.title}", e)
                     row.status = Status.Failed
                     row.error = e.message
                 }
@@ -131,6 +132,7 @@ class DownloadService : Service() {
         } catch (e: CancellationException) {
             s.message = "Cancelled"
         } catch (e: Exception) {
+            Diag.error("download", e)
             s.message = e.message ?: "Something went wrong"
         } finally {
             s.running = false

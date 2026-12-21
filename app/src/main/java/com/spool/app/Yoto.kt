@@ -221,7 +221,10 @@ object Yoto {
             .build()
         httpClient.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
-            if (!r.isSuccessful) error("Yoto error ${r.code}: ${text.take(300)}")
+            if (!r.isSuccessful) {
+                Diag.log("Yoto HTTP ${r.code} on ${r.request.url.encodedPath}: ${text.take(200)}")
+                error("Yoto error ${r.code}: ${text.take(300)}")
+            }
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         }
     }

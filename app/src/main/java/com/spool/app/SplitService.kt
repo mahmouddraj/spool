@@ -150,6 +150,7 @@ class SplitService : Service() {
                 finalText = "Ready: $n parts of about $minutes minutes"
             }
         } catch (e: Throwable) {
+            Diag.error("split", e)
             s.message = e.message ?: "Something went wrong"
             finalText = s.message!!
         } finally {
@@ -226,6 +227,7 @@ class SplitService : Service() {
             s.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
+            Diag.error("split", e)
             s.message = e.message ?: "Something went wrong"
             finalText = s.message!!
         } finally {
@@ -286,6 +288,7 @@ class SplitService : Service() {
             s.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
+            Diag.error("split", e)
             s.message = e.message ?: "Something went wrong"
             finalText = s.message!!
         } finally {

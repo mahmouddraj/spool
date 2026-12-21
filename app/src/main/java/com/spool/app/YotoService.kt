@@ -120,6 +120,7 @@ class YotoService : Service() {
             y.message = "Cancelled"
             finalText = "Cancelled"
         } catch (e: Throwable) {
+            Diag.error("yoto upload", e)
             val hint = if (y.files.isNotEmpty()) {
                 "\n\nTap the upload button again to retry. Tracks that already uploaded are skipped."
             } else ""
