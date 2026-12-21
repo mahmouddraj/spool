@@ -26,14 +26,14 @@ import java.net.URLEncoder
 
 /** Finds things to spool without leaving the app. */
 object Search {
-    class Hit(val title: String, val subtitle: String, val ref: String)
+    class Hit(val title: String, val subtitle: String, val ref: String, val source: String)
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     fun youtube(ctx: Context, q: String): List<Hit> =
         AudioSource.search(ctx, q).map { p ->
             val clean = { i: Int -> p.getOrElse(i) { "" }.takeIf { it != "NA" && it != "None" }.orEmpty() }
-            Hit(p[1], listOf(clean(2), clean(3)).filter { it.isNotBlank() }.joinToString(" · "), "https://www.youtube.com/watch?v=${p[0]}")
+            Hit(p[1], listOf(clean(2), clean(3)).filter { it.isNotBlank() }.joinToString(" · "), "https://www.youtube.com/watch?v=${p[0]}", "YouTube")
         }
 
     private fun getJson(url: String): JSONObject =
@@ -53,7 +53,7 @@ object Search {
                 val link = b.optString("url_iarchive").takeIf { it.isNotBlank() } ?: continue
                 val author = b.optJSONArray("authors")?.optJSONObject(0)
                     ?.let { listOf(it.optString("first_name"), it.optString("last_name")).filter { s -> s.isNotBlank() }.joinToString(" ") }.orEmpty()
-                if (seen.add(link)) out.add(Hit(b.optString("title"), listOf("Audiobook", author, b.optString("totaltime")).filter { it.isNotBlank() }.joinToString(" · "), link))
+                if (seen.add(link)) out.add(Hit(b.optString("title"), listOf("Audiobook", author, b.optString("totaltime")).filter { it.isNotBlank() }.joinToString(" · "), link, "LibriVox"))
             }
         }
         runCatching {
@@ -68,7 +68,18 @@ object Search {
                 val d = docs!!.getJSONObject(i)
                 val link = "https://archive.org/details/${d.optString("identifier")}"
                 val creator = d.optJSONArray("creator")?.optString(0) ?: d.optString("creator")
-                if (seen.add(link)) out.add(Hit(d.optString("title").ifBlank { d.optString("identifier") }, listOf("Internet Archive", creator).filter { it.isNotBlank() }.joinToString(" · "), link))
+                if (seen.add(link)) out.add(Hit(d.optString("title").ifBlank { d.optString("identifier") }, creator, link, "Internet Archive"))
+            }
+        }
+        runCatching {
+            val res = getJson("https://api.openverse.org/v1/audio/?q=${enc(q)}&page_size=10").optJSONArray("results")
+            for (i in 0 until (res?.length() ?: 0)) {
+                val o = res!!.getJSONObject(i)
+                val url = o.optString("url")
+                if (WebAudio.direct(url) == null || !seen.add(url)) continue
+                val license = "CC " + o.optString("license").uppercase() + o.optString("license_version").let { if (it.isBlank()) "" else " $it" }
+                val from = o.optString("source").replace('_', ' ').replaceFirstChar { it.uppercase() }
+                out.add(Hit(o.optString("title"), listOf(o.optString("creator"), license, from).filter { it.isNotBlank() }.joinToString(" · "), url, "Openverse"))
             }
         }
         return out
@@ -117,13 +128,14 @@ internal fun SearchDialog(onLink: (String) -> Unit, onDismiss: () -> Unit) {
                     trailingIcon = { TextButton(onClick = { go() }, enabled = !busy) { Text(if (busy) "…" else "Go") } },
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (free) Hint("Public-domain audiobooks from LibriVox, plus old-time radio and open audio from the Internet Archive.")
+                if (free) Hint("LibriVox audiobooks, Internet Archive audio, and Creative Commons music and sounds from Openverse. Each result shows where it came from.")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 if (searched && hits.isEmpty() && error == null) Hint("Nothing found.")
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     hits.forEach { h ->
                         OutlinedCard(Modifier.fillMaxWidth().clickable { onLink(h.ref); onDismiss() }) {
                             Column(Modifier.padding(12.dp)) {
+                                Text(h.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text(h.title, maxLines = 2, style = MaterialTheme.typography.titleSmall)
                                 if (h.subtitle.isNotBlank()) Hint(h.subtitle)
                             }
