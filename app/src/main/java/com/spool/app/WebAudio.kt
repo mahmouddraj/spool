@@ -1,6 +1,7 @@
 package com.spool.app
 
 import org.json.JSONObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.CancellationException
@@ -9,15 +10,79 @@ import java.util.concurrent.TimeUnit
 /** Plain web audio: Internet Archive items (which include LibriVox books) and direct links to audio files. */
 object WebAudio {
     class Track(val title: String, val url: String, val ext: String)
-    class Item(val title: String, val files: List<Track>)
+    class Item(val title: String, val files: List<Track>, val cover: String? = null)
 
-    private val DIRECT = Regex("""^https?://\S+?\.(mp3|m4a|m4b|aac|ogg|opus|wav|flac)(\?\S*)?$""", RegexOption.IGNORE_CASE)
+    private val DIRECT = Regex("""^https?://\S+?\.(mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac)(\?\S*)?$""", RegexOption.IGNORE_CASE)
     private val client get() = httpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
 
     fun archiveId(link: String): String? =
         Regex("""archive\.org/details/([^/?#\s]+)""").find(link)?.groupValues?.get(1)
 
-    fun direct(link: String): String? = link.trim().takeIf { DIRECT.matches(it) }
+    val AUDIO_EXT = setOf("mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "flac")
+
+    /** A link Spool can download directly: an audio file URL, or a Dropbox or Google Drive share link to one. */
+    fun direct(link: String): String? {
+        val u = link.trim()
+        if (!u.startsWith("http", ignoreCase = true) || u.contains(' ')) return null
+        val l = u.lowercase()
+        if ("dropbox.com" in l && ("/s/" in l || "/scl/" in l || DIRECT.matches(u))) {
+            return when {
+                Regex("""[?&]dl=0""").containsMatchIn(u) -> u.replace(Regex("""([?&])dl=0"""), "$1dl=1")
+                Regex("""[?&]dl=1""").containsMatchIn(u) -> u
+                else -> u + (if ('?' in u) "&dl=1" else "?dl=1")
+            }
+        }
+        Regex("""drive\.google\.com/file/d/([\w-]+)""").find(u)?.let {
+            return "https://drive.usercontent.google.com/download?id=${it.groupValues[1]}&export=download&confirm=t"
+        }
+        Regex("""drive\.google\.com/open\?id=([\w-]+)""").find(u)?.let {
+            return "https://drive.usercontent.google.com/download?id=${it.groupValues[1]}&export=download&confirm=t"
+        }
+        return u.takeIf { DIRECT.matches(it) }
+    }
+
+    /** Episodes of a podcast feed, newest first. */
+    fun feed(feedUrl: String, max: Int = 40): Item {
+        val req = Request.Builder().url(feedUrl).header("User-Agent", "Spool").build()
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) error("The feed returned HTTP ${r.code}")
+            val parser = android.util.Xml.newPullParser()
+            parser.setInput(r.body!!.byteStream(), null)
+            var title = ""
+            var cover: String? = null
+            val tracks = ArrayList<Track>()
+            var inItem = false
+            var itemTitle = ""
+            var enc: String? = null
+            var encType = ""
+            var ev = parser.eventType
+            while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                    when (parser.name) {
+                        "item" -> { inItem = true; itemTitle = ""; enc = null; encType = "" }
+                        "title" -> { val t = parser.nextText(); if (inItem) itemTitle = t else if (title.isBlank()) title = t }
+                        "enclosure" -> if (inItem) { enc = parser.getAttributeValue(null, "url"); encType = parser.getAttributeValue(null, "type").orEmpty() }
+                        "itunes:image", "image" -> if (!inItem && cover == null) cover = parser.getAttributeValue(null, "href")
+                    }
+                } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG && parser.name == "item") {
+                    val u = enc
+                    if (u != null && tracks.size < max) {
+                        val fromUrl = u.substringBefore('?').substringAfterLast('.', "").lowercase()
+                        val ext = if (fromUrl in AUDIO_EXT) fromUrl else when {
+                            "mp4" in encType || "m4a" in encType -> "m4a"
+                            "ogg" in encType -> "ogg"
+                            else -> "mp3"
+                        }
+                        tracks.add(Track(itemTitle.trim().ifBlank { "Episode ${tracks.size + 1}" }, u, ext))
+                    }
+                    inItem = false
+                }
+                ev = parser.next()
+            }
+            if (tracks.isEmpty()) error("No episodes found in that feed")
+            return Item(title.trim().ifBlank { "Podcast" }, tracks, cover)
+        }
+    }
 
     private fun str(o: JSONObject, key: String): String {
         val a = o.optJSONArray(key)
@@ -54,10 +119,17 @@ object WebAudio {
         return Item(title, tracks)
     }
 
-    fun download(url: String, dest: File, cancelled: () -> Boolean) {
-        val req = Request.Builder().url(url).header("User-Agent", "Spool").build()
-        client.newCall(req).execute().use { r ->
+    /** Downloads a file. Returns the file name the server suggested, if any. */
+    fun download(url: String, dest: File, cancelled: () -> Boolean): String? {
+        val parsed = url.toHttpUrlOrNull() ?: error("That isn't a valid link")
+        val b = Request.Builder()
+            .url(parsed.newBuilder().username("").password("").build())
+            .header("User-Agent", "Spool")
+        if (parsed.username.isNotEmpty()) b.header("Authorization", okhttp3.Credentials.basic(parsed.username, parsed.password))
+        client.newCall(b.build()).execute().use { r ->
             if (!r.isSuccessful) error("Download failed (HTTP ${r.code})")
+            val name = r.header("Content-Disposition")
+                ?.let { Regex("""filename\*?=(?:UTF-8'')?"?([^";]+)""", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
             r.body!!.byteStream().use { input ->
                 dest.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -69,6 +141,7 @@ object WebAudio {
                     }
                 }
             }
+            return name
         }
     }
 

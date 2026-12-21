@@ -468,11 +468,18 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     var showSearch by remember { mutableStateOf(false) }
     if (showSearch) SearchDialog(
         onLink = { s.link = it; s.fileUri = null },
+        onItem = { name, item ->
+            val key = "🎙 $name"
+            s.webPicks[key] = item
+            s.link = key
+            s.fileUri = null
+        },
         onDismiss = { showSearch = false }
     )
 
     val kind = when {
         s.fileUri != null -> "File: ${s.fileName}"
+        s.webPicks[s.link] != null -> "Web audio: ${s.webPicks[s.link]!!.title} · ${s.webPicks[s.link]!!.files.size} track(s)"
         s.picks[s.link] != null -> "Search result: ${s.picks[s.link]!!.name} · ${s.picks[s.link]!!.tracks.size} track(s)"
         s.link.isBlank() -> null
         Regex("youtube\\.com|youtu\\.be").containsMatchIn(s.link) -> "YouTube video"
@@ -487,7 +494,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         kind.startsWith("File") -> "file"
         kind.startsWith("YouTube") -> "youtube"
         kind.startsWith("Spotify") || kind.startsWith("Search result") -> "spotify"
-        kind.startsWith("Internet Archive") || kind.startsWith("Audio file") -> "web"
+        kind.startsWith("Internet Archive") || kind.startsWith("Audio file") || kind.startsWith("Web audio") -> "web"
         else -> null
     }
     LaunchedEffect(sourceKey) { sourceKey?.let { s.loadFor(ctx, it) } }
@@ -512,7 +519,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             )
             OutlinedButton(
                 onClick = { showSearch = true }, enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text("Search YouTube or free audio") }
+            ) { Text("Search YouTube, free audio, podcasts") }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()

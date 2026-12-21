@@ -234,7 +234,7 @@ object Yoto {
 
     private fun mimeByName(name: String): String = when (name.substringAfterLast('.').lowercase()) {
         "m4a", "m4b", "mp4", "aac" -> "audio/mp4"
-        "ogg", "opus" -> "audio/ogg"
+        "ogg", "oga", "opus" -> "audio/ogg"
         "webm" -> "audio/webm"
         "flac" -> "audio/flac"
         "wav" -> "audio/wav"

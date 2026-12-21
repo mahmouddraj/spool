@@ -50,6 +50,7 @@ object SpoolState {
 
     // Links waiting their turn, processed one after another
     val queue = mutableStateListOf<String>()
+    val webPicks = HashMap<String, WebAudio.Item>() // podcast episodes or web audio chosen in search
     val picks = HashMap<String, PlaylistInfo>() // search results waiting to be spooled, keyed by their link text
     var cleanTitles by mutableStateOf(true)    // tidy "(Official Video)" and similar from titles
     var combine by mutableStateOf(false)       // true: all queued links go into one playlist
@@ -363,9 +364,10 @@ class SpoolService : Service() {
                     val tag = if (links.size > 1) "Link ${n + 1}/${links.size}: " else ""
                     val dir = File(work, "link$n").apply { mkdirs() }
                     val pick = s.picks[link]
-                    val yt = if (pick != null) null else youtubeUrl(link)
-                    val archive = if (pick != null || yt != null) null else WebAudio.archiveId(link)
-                    val direct = if (pick != null || yt != null || archive != null) null else WebAudio.direct(link)
+                    val web = s.webPicks[link]
+                    val yt = if (pick != null || web != null) null else youtubeUrl(link)
+                    val archive = if (pick != null || web != null || yt != null) null else WebAudio.archiveId(link)
+                    val direct = if (pick != null || web != null || yt != null || archive != null) null else WebAudio.direct(link)
                     if (yt != null) {
                         status("${tag}Downloading audio from YouTube…", -1f, 0)
                         val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
@@ -380,12 +382,12 @@ class SpoolService : Service() {
                             artFrom = Uri.fromFile(moved)
                         }
                         files.addAll(splitOne(Uri.fromFile(moved), moved.nameWithoutExtension, dir, cancelled, described))
-                    } else if (archive != null) {
+                    } else if (archive != null || web != null) {
                         status("${tag}Reading the Internet Archive item…", -1f, 0)
-                        val item = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.archiveItem(archive) }
+                        val item = web ?: Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.archiveItem(archive!!) }
                         if (n == 0) {
                             autoTitle = item.title
-                            coverUrl = "https://archive.org/services/img/$archive"
+                            coverUrl = web?.cover ?: archive?.let { "https://archive.org/services/img/$it" }
                         }
                         val before = files.size
                         if (item.files.size == 1) {
@@ -408,8 +410,12 @@ class SpoolService : Service() {
                         status("${tag}Downloading the audio file…", -1f, 0)
                         val name = runCatching { java.net.URLDecoder.decode(direct.substringBefore('?').substringAfterLast('/'), "UTF-8") }
                             .getOrDefault("audio.mp3")
-                        val dest = File(dir, safe(name))
-                        Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(direct, dest, cancelled) }
+                        var dest = File(dir, safe(name))
+                        val suggested = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(direct, dest, cancelled) }
+                        // Share links have no file name: use the server's, or fall back to .mp3 so the type is known
+                        val goodName = suggested?.takeIf { it.substringAfterLast('.', "").lowercase() in WebAudio.AUDIO_EXT }
+                        val renamed = File(dir, safe(goodName ?: if (dest.extension.lowercase() in WebAudio.AUDIO_EXT) dest.name else dest.name + ".mp3"))
+                        if (renamed != dest && dest.renameTo(renamed)) dest = renamed
                         if (n == 0) {
                             autoTitle = dest.nameWithoutExtension
                             artFrom = Uri.fromFile(dest)
