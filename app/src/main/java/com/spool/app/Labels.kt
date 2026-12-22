@@ -26,6 +26,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -228,8 +233,10 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
     var slots by remember { mutableStateOf(sources.map { Labels.Slot(Labels.Style(it.title), null, null) }) }
     var sel by remember { mutableStateOf(0) }
     var sheet by remember { mutableStateOf(Labels.Sheet()) }
+    var tab by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    val perPage = 9
 
     LaunchedEffect(Unit) {
         sources.forEachIndexed { i, src ->
@@ -270,37 +277,65 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.96f).fillMaxHeight(0.94f),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val perPage = 9
-                val pages = (slots.size + perPage - 1) / perPage
-                Text("Card labels", style = MaterialTheme.typography.titleMedium)
-                Hint("${slots.size} label(s) · $pages page(s) · ${if (sheet.paper == 1) "US Letter" else "A4"}, nine to a page")
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(slots) { i, sl ->
-                        val thumb = remember(sl, sheet.rounded) { Labels.preview(sl.cover, sl.style, Labels.Sheet(rounded = sheet.rounded), 180).asImageBitmap() }
-                        Image(
-                            bitmap = thumb, contentDescription = "Label ${i + 1}",
-                            modifier = Modifier.height(96.dp)
-                                .border(if (i == sel) 3.dp else 1.dp, if (i == sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-                                .clickable { sel = i }
-                        )
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            BoxWithConstraints {
+                val wide = maxWidth >= 700.dp
+                val cur = slots.getOrNull(sel)
+
+                // ---- the pieces ----
+                val header: @Composable () -> Unit = {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close") }
+                        Column(Modifier.weight(1f)) {
+                            Text("Card labels", style = MaterialTheme.typography.titleLarge)
+                            val pages = (slots.size + perPage - 1) / perPage
+                            Hint("${slots.size} label${if (slots.size == 1) "" else "s"} · $pages page${if (pages == 1) "" else "s"} · ${if (sheet.paper == 1) "US Letter" else "A4"}")
+                        }
+                        OutlinedButton(onClick = { make { Labels.open(ctx, it) } }, enabled = !busy) { Text("Print") }
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { make { Labels.share(ctx, it) } }, enabled = !busy) { Text(if (busy) "…" else "Save") }
+                        Spacer(Modifier.width(8.dp))
                     }
                 }
-                Column(
-                    Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    val cur = slots.getOrNull(sel)
-                    if (cur != null) {
-                        val big = remember(cur, sheet) { Labels.preview(cur.cover, cur.style, sheet).asImageBitmap() }
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+
+                val strip: @Composable () -> Unit = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(horizontal = 16.dp)) {
+                            itemsIndexed(slots) { i, sl ->
+                                val thumb = remember(sl, sheet.rounded) {
+                                    Labels.preview(sl.cover, sl.style, Labels.Sheet(rounded = sheet.rounded), 150).asImageBitmap()
+                                }
+                                Image(
+                                    bitmap = thumb, contentDescription = "Label ${i + 1}",
+                                    modifier = Modifier.height(72.dp)
+                                        .border(if (i == sel) 3.dp else 1.dp, if (i == sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                                        .clickable { sel = i }
+                                )
+                            }
+                        }
+                        Row(Modifier.padding(horizontal = 8.dp)) {
+                            TextButton(onClick = { if (cur != null) { slots = slots + slots[sel]; sel = slots.size - 1 } }) { Text("Duplicate") }
+                            TextButton(onClick = {
+                                if (cur != null) {
+                                    val fill = if (slots.size % perPage == 0) slots.size + perPage else ((slots.size + perPage - 1) / perPage) * perPage
+                                    slots = slots + List(fill - slots.size) { slots[sel] }
+                                }
+                            }) { Text("Fill the sheet") }
+                            TextButton(onClick = {
+                                if (slots.size > 1) { slots = slots.toMutableList().also { it.removeAt(sel) }; sel = sel.coerceAtMost(slots.size - 1) }
+                            }, enabled = slots.size > 1) { Text("Remove") }
+                        }
+                    }
+                }
+
+                val previewBox: @Composable (Modifier) -> Unit = { mod ->
+                    Box(mod.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        if (cur != null) {
+                            val big = remember(cur, sheet) { Labels.preview(cur.cover, cur.style, sheet).asImageBitmap() }
                             Image(
                                 bitmap = big, contentDescription = "Label preview",
-                                modifier = Modifier.height(300.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                modifier = Modifier.fillMaxHeight().aspectRatio(Labels.CARD_W / Labels.CARD_H)
+                                    .shadow(6.dp)
                                     .pointerInput(sel, cur.cover) {
                                         detectTransformGestures { _, pan, zoom, _ ->
                                             val c0 = cur.cover
@@ -321,112 +356,141 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                                     }
                             )
                         }
-                        Hint("With Fill the label, drag the picture to move it and pinch to zoom.")
-                        Text("Theme", style = MaterialTheme.typography.labelLarge)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Labels.THEMES.forEach { (n, f) -> AssistChip(onClick = { style(f) }, label = { Text(n) }) }
-                        }
-                        Text("Picture", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { photo.launch("image/*") }) { Text("Choose photo") }
-                            if (cur.original != null && cur.cover !== cur.original) OutlinedButton(onClick = {
-                                update { Labels.Slot(it.style.copy(zoom = 1f, panX = 0f, panY = 0f), it.original, it.original) }
-                            }) { Text("Playlist cover") }
-                            if (cur.cover != null) TextButton(onClick = { update { Labels.Slot(it.style, null, it.original) } }) { Text("None") }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = cur.style.fit == 0, onClick = { style { it.copy(fit = 0) } }, label = { Text("Fill the label") })
-                            FilterChip(selected = cur.style.fit == 1, onClick = { style { it.copy(fit = 1) } }, label = { Text("Fit inside") })
-                        }
-                        OutlinedTextField(
-                            value = cur.style.title, onValueChange = { v -> style { it.copy(title = v) } },
-                            label = { Text("Title on the label") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Title bottom", "Title top", "No title").forEachIndexed { i, l ->
-                                FilterChip(selected = cur.style.textPos == i, onClick = { style { it.copy(textPos = i) } }, label = { Text(l) })
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = cur.style.lightText, onClick = { style { it.copy(lightText = true) } }, label = { Text("White text") })
-                            FilterChip(selected = !cur.style.lightText, onClick = { style { it.copy(lightText = false) } }, label = { Text("Black text") })
-                        }
-                        Text("Frame", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("None", "Thin line", "Thick border").forEachIndexed { i, l ->
-                                FilterChip(selected = cur.style.frame == i, onClick = { style { it.copy(frame = i) } }, label = { Text(l) })
-                            }
-                        }
-                        Text("Background colour", style = MaterialTheme.typography.labelLarge)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Labels.PALETTE.forEachIndexed { i, col ->
-                                Box(
-                                    Modifier.size(36.dp)
-                                        .background(androidx.compose.ui.graphics.Color(col), CircleShape)
-                                        .border(
-                                            if (cur.style.bg == i) 3.dp else 1.dp,
-                                            if (cur.style.bg == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                            CircleShape
-                                        )
-                                        .clickable { style { it.copy(bg = i) } }
-                                )
-                            }
-                        }
-                        Hint("Shows behind the picture when it is set to Fit inside, or when there is no picture.")
-                        Text("This label", style = MaterialTheme.typography.labelLarge)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { slots = slots + slots[sel]; sel = slots.size - 1 }) { Text("Duplicate") }
-                            OutlinedButton(onClick = {
-                                val target = ((slots.size + perPage - 1) / perPage) * perPage
-                                val fill = if (slots.size % perPage == 0) slots.size + perPage else target
-                                slots = slots + List(fill - slots.size) { slots[sel] }
-                            }) { Text("Fill the sheet") }
-                            OutlinedButton(onClick = {
-                                if (slots.size > 1) { slots = slots.toMutableList().also { it.removeAt(sel) }; sel = sel.coerceAtMost(slots.size - 1) }
-                            }, enabled = slots.size > 1) { Text("Remove") }
-                        }
                     }
-                    Text("Sheet", style = MaterialTheme.typography.titleSmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = sheet.paper == 0, onClick = { sheet = sheet.copy(paper = 0) }, label = { Text("A4") })
-                        FilterChip(selected = sheet.paper == 1, onClick = { sheet = sheet.copy(paper = 1) }, label = { Text("US Letter") })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Rounded corners")
-                            Hint("Matches the card's corners, 3.18 mm.")
-                        }
-                        Switch(checked = sheet.rounded, onCheckedChange = { sheet = sheet.copy(rounded = it) })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Cut-friendly size")
-                            Hint("51 × 82.6 mm, a little smaller than the card, so a hand cut doesn't have to be exact.")
-                        }
-                        Switch(checked = sheet.small, onCheckedChange = { sheet = sheet.copy(small = it) })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Bleed")
-                            Hint("Pictures run 1 mm past the cut line, so a slightly off cut shows no white edge. Corners stay square.")
-                        }
-                        Switch(checked = sheet.bleed, onCheckedChange = { sheet = sheet.copy(bleed = it) }, enabled = !sheet.small)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Cut guides")
-                            Hint("A thin grey line around each label. Turn off for pre-cut sticker sheets.")
-                        }
-                        Switch(checked = sheet.guides, onCheckedChange = { sheet = sheet.copy(guides = it) })
-                    }
-                    note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                    TextButton(onClick = onDismiss) { Text("Close") }
-                    OutlinedButton(onClick = { make { Labels.open(ctx, it) } }, enabled = !busy) { Text("Open to print") }
-                    Button(onClick = { make { Labels.share(ctx, it) } }, enabled = !busy) { Text(if (busy) "Making…" else "Save PDF") }
+
+                val controls: @Composable ColumnScope.() -> Unit = {
+                    ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
+                        listOf("Style", "Picture", "Text", "Sheet").forEachIndexed { i, l ->
+                            Tab(selected = tab == i, onClick = { tab = i }, text = { Text(l) })
+                        }
+                    }
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        when (tab) {
+                            0 -> if (cur != null) {
+                                Text("Themes", style = MaterialTheme.typography.titleSmall)
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Labels.THEMES.forEach { (n, f) ->
+                                        val t = remember(cur, sheet.rounded) {
+                                            Labels.preview(cur.cover, f(cur.style), Labels.Sheet(rounded = sheet.rounded), 160).asImageBitmap()
+                                        }
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { style(f) }) {
+                                            Image(t, contentDescription = n, modifier = Modifier.height(110.dp).border(1.dp, MaterialTheme.colorScheme.outlineVariant))
+                                            Text(n, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                Text("Frame", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("None", "Thin line", "Thick border").forEachIndexed { i, l ->
+                                        FilterChip(selected = cur.style.frame == i, onClick = { style { it.copy(frame = i) } }, label = { Text(l) })
+                                    }
+                                }
+                                Text("Background colour", style = MaterialTheme.typography.titleSmall)
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Labels.PALETTE.forEachIndexed { i, col ->
+                                        Box(
+                                            Modifier.size(40.dp)
+                                                .background(androidx.compose.ui.graphics.Color(col), CircleShape)
+                                                .border(
+                                                    if (cur.style.bg == i) 3.dp else 1.dp,
+                                                    if (cur.style.bg == i) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                    CircleShape
+                                                )
+                                                .clickable { style { it.copy(bg = i) } }
+                                        )
+                                    }
+                                }
+                                Hint("Shows behind the picture when it is set to Fit inside, or when there is no picture.")
+                            }
+                            1 -> if (cur != null) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = { photo.launch("image/*") }) { Text("Choose photo") }
+                                    if (cur.original != null && cur.cover !== cur.original) OutlinedButton(onClick = {
+                                        update { Labels.Slot(it.style.copy(zoom = 1f, panX = 0f, panY = 0f), it.original, it.original) }
+                                    }) { Text("Playlist cover") }
+                                    if (cur.cover != null) TextButton(onClick = { update { Labels.Slot(it.style, null, it.original) } }) { Text("Remove") }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = cur.style.fit == 0, onClick = { style { it.copy(fit = 0) } }, label = { Text("Fill the label") })
+                                    FilterChip(selected = cur.style.fit == 1, onClick = { style { it.copy(fit = 1) } }, label = { Text("Fit inside") })
+                                }
+                                if (cur.style.fit == 0 && cur.cover != null) {
+                                    Text("Zoom", style = MaterialTheme.typography.titleSmall)
+                                    Slider(value = cur.style.zoom, onValueChange = { z -> style { it.copy(zoom = z) } }, valueRange = 1f..4f)
+                                    OutlinedButton(onClick = { style { it.copy(zoom = 1f, panX = 0f, panY = 0f) } }) { Text("Reset position") }
+                                    Hint("You can also drag the label preview to move the picture, and pinch to zoom.")
+                                }
+                            }
+                            2 -> if (cur != null) {
+                                OutlinedTextField(
+                                    value = cur.style.title, onValueChange = { v -> style { it.copy(title = v) } },
+                                    label = { Text("Title on the label") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("Position", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf("Bottom", "Top", "No title").forEachIndexed { i, l ->
+                                        FilterChip(selected = cur.style.textPos == i, onClick = { style { it.copy(textPos = i) } }, label = { Text(l) })
+                                    }
+                                }
+                                Text("Colour", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = cur.style.lightText, onClick = { style { it.copy(lightText = true) } }, label = { Text("White") })
+                                    FilterChip(selected = !cur.style.lightText, onClick = { style { it.copy(lightText = false) } }, label = { Text("Black") })
+                                }
+                            }
+                            else -> {
+                                Text("Paper", style = MaterialTheme.typography.titleSmall)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = sheet.paper == 0, onClick = { sheet = sheet.copy(paper = 0) }, label = { Text("A4") })
+                                    FilterChip(selected = sheet.paper == 1, onClick = { sheet = sheet.copy(paper = 1) }, label = { Text("US Letter") })
+                                }
+                                Hint("Nine labels to a page, three across and three down. Print at 100% or actual size.")
+                                SheetSwitch("Rounded corners", "Matches the card's corners, 3.18 mm.", sheet.rounded) { sheet = sheet.copy(rounded = it) }
+                                SheetSwitch("Cut-friendly size", "51 × 82.6 mm, a little smaller than the card, so a hand cut doesn't have to be exact.", sheet.small) { sheet = sheet.copy(small = it) }
+                                SheetSwitch("Bleed", "Pictures run 1 mm past the cut line, so a slightly off cut shows no white edge. Corners stay square.", sheet.bleed, enabled = !sheet.small) { sheet = sheet.copy(bleed = it) }
+                                SheetSwitch("Cut guides", "A thin grey line around each label. Turn off for pre-cut sticker sheets.", sheet.guides) { sheet = sheet.copy(guides = it) }
+                            }
+                        }
+                        note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+
+                if (wide) {
+                    Column(Modifier.fillMaxSize()) {
+                        header()
+                        Row(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f)) {
+                                previewBox(Modifier.weight(1f))
+                                strip()
+                            }
+                            HorizontalDivider(Modifier.fillMaxHeight().width(1.dp))
+                            Column(Modifier.weight(1f)) { controls() }
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize()) {
+                        header()
+                        previewBox(Modifier.fillMaxWidth().fillMaxHeight(0.40f))
+                        strip()
+                        Column(Modifier.weight(1f)) { controls() }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SheetSwitch(title: String, hint: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Hint(hint)
+        }
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
