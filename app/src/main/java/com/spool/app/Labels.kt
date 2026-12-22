@@ -244,7 +244,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                 val bm = withContext(Dispatchers.IO) { runCatching { Labels.decode(ImageCache.bytes(src.coverUrl)) }.getOrNull() }
                 if (bm != null) slots = slots.toMutableList().also { l ->
                     if (i < l.size) l[i] = Labels.Slot(l[i].style, bm, bm)
-                }
+                } else note = "Couldn't load a cover picture. You can choose a photo or make one from the title."
             }
         }
     }
@@ -366,7 +366,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                         }
                     }
                     Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         when (tab) {
@@ -413,6 +413,17 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                                         update { Labels.Slot(it.style.copy(zoom = 1f, panX = 0f, panY = 0f), it.original, it.original) }
                                     }) { Text("Playlist cover") }
                                     if (cur.cover != null) TextButton(onClick = { update { Labels.Slot(it.style, null, it.original) } }) { Text("Remove") }
+                                }
+                                if (cur.cover == null) {
+                                    Hint("This label has no picture yet.")
+                                    OutlinedButton(onClick = {
+                                        scope.launch {
+                                            val bm = withContext(Dispatchers.IO) {
+                                                runCatching { Labels.decode(CoverArt.generate(cur.style.title.ifBlank { "Playlist" })) }.getOrNull()
+                                            }
+                                            if (bm != null) update { Labels.Slot(it.style, bm, it.original) }
+                                        }
+                                    }) { Text("Make a picture from the title") }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilterChip(selected = cur.style.fit == 0, onClick = { style { it.copy(fit = 0) } }, label = { Text("Fill the label") })
@@ -474,7 +485,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                 } else {
                     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         header()
-                        previewBox(Modifier.fillMaxWidth().fillMaxHeight(0.40f))
+                        previewBox(Modifier.fillMaxWidth().fillMaxHeight(0.32f))
                         strip()
                         Column(Modifier.weight(1f)) { controls() }
                     }
