@@ -477,13 +477,13 @@ object LibSel {
 }
 
 
-private val NAV = listOf("Spool", "Discover", "Library", "Auto-add", "Settings")
+private val NAV = listOf("Discover", "Spool", "Library", "Auto-add", "Settings")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Screen(vm: MainViewModel) {
     val ctx = LocalContext.current
-    var tab by remember { mutableIntStateOf(0) }       // 0 Spool, 1 Library, 2 Auto-add, 3 Settings
+    var tab by remember { mutableIntStateOf(0) }       // 0 Discover, 1 Spool, 2 Library, 3 Auto-add, 4 Settings
     var history by remember { mutableStateOf(false) }  // History is a page inside Settings
 
     LaunchedEffect(Unit) {
@@ -493,7 +493,7 @@ fun Screen(vm: MainViewModel) {
     UpdateDialog()
     LaunchedEffect(vm.pendingSpool) {
         if (vm.pendingSpool) {
-            tab = 0
+            tab = 1
             vm.pendingSpool = false
         }
     }
@@ -513,8 +513,8 @@ fun Screen(vm: MainViewModel) {
     BackHandler(enabled = selecting) { LibSel.ids.clear() }
 
     fun navIcon(i: Int) = when (i) {
-        0 -> Icons.Default.Add
-        1 -> Icons.Default.Search
+        0 -> Icons.Default.Search
+        1 -> Icons.Default.Add
         2 -> Icons.AutoMirrored.Filled.List
         3 -> Icons.Default.Notifications
         else -> Icons.Default.Settings
@@ -531,8 +531,8 @@ fun Screen(vm: MainViewModel) {
                         when {
                             selecting -> "${LibSel.ids.size} selected"
                             history -> "History"
-                            tab == 0 -> "Spool"
-                            tab == 1 -> "Discover"
+                            tab == 0 -> "Discover"
+                            tab == 1 -> "Spool"
                             tab == 2 -> "Library"
                             tab == 3 -> "Auto-add"
                             else -> "Settings"
@@ -587,9 +587,9 @@ fun Screen(vm: MainViewModel) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
             when {
                 tab == 4 && history -> HistoryScreen()
-                tab == 0 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
-                tab == 1 -> DiscoverScreen(goToSpool = { tab = 0 })
-                tab == 2 -> LibraryTab(vm, goToYoto = { tab = 0 }, goToSettings = { tab = 4 })
+                tab == 0 -> DiscoverScreen(goToSpool = { tab = 1 })
+                tab == 1 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
+                tab == 2 -> LibraryTab(vm, goToYoto = { tab = 1 }, goToSettings = { tab = 4 })
                 tab == 3 -> FollowScreen(vm)
                 else -> SettingsScreen(vm, openHistory = { history = true })
             }
@@ -639,18 +639,6 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     }
     if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
 
-    var showSearch by remember { mutableStateOf(false) }
-    if (showSearch) SearchDialog(
-        onLink = { s.link = it; s.fileUri = null },
-        onItem = { name, item ->
-            val key = "🎙 $name"
-            s.webPicks[key] = item
-            s.link = key
-            s.fileUri = null
-        },
-        onDismiss = { showSearch = false }
-    )
-
     val kind = when {
         s.fileUri != null -> "File: ${s.fileName}"
         s.webPicks[s.link] != null -> "Web audio: ${s.webPicks[s.link]!!.title} · ${s.webPicks[s.link]!!.files.size} track(s)"
@@ -694,9 +682,6 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 },
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedButton(
-                onClick = { showSearch = true }, enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text("Search YouTube, free audio, podcasts") }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()
