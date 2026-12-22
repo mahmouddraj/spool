@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -36,7 +39,7 @@ object Search {
     fun youtube(ctx: Context, q: String): List<Hit> =
         AudioSource.search(ctx, q).map { p ->
             val clean = { i: Int -> p.getOrElse(i) { "" }.takeIf { it != "NA" && it != "None" }.orEmpty() }
-            Hit(p[1], listOf(clean(2), clean(3)).filter { it.isNotBlank() }.joinToString(" · "), "https://www.youtube.com/watch?v=${p[0]}", "YouTube")
+            Hit(p[1], listOf(clean(2), clean(3)).filter { it.isNotBlank() }.joinToString(" · "), "https://www.youtube.com/watch?v=${p[0]}", "YouTube", "link", "https://i.ytimg.com/vi/${p[0]}/mqdefault.jpg")
         }
 
     private fun getJson(url: String): JSONObject =
@@ -98,7 +101,7 @@ object Search {
                 if (WebAudio.direct(url) == null || !seen.add(url)) continue
                 val license = "CC " + o.optString("license").uppercase() + o.optString("license_version").let { if (it.isBlank()) "" else " $it" }
                 val from = o.optString("source").replace('_', ' ').replaceFirstChar { it.uppercase() }
-                out.add(Hit(o.optString("title"), listOf(o.optString("creator"), license, from).filter { it.isNotBlank() }.joinToString(" · "), url, "Openverse"))
+                out.add(Hit(o.optString("title"), listOf(o.optString("creator"), license, from).filter { it.isNotBlank() }.joinToString(" · "), url, "Openverse", "link", o.optString("thumbnail").ifBlank { null }))
             }
         }
         return out
@@ -254,7 +257,7 @@ internal fun SearchDialog(
     LaunchedEffect(Unit) { if (startQuery.isNotBlank()) go() }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).heightIn(max = 640.dp), shape = RoundedCornerShape(16.dp)) {
+        Surface(Modifier.widthIn(max = 720.dp).fillMaxWidth(0.95f).fillMaxHeight(0.92f), shape = RoundedCornerShape(16.dp)) {
             val item = show
             if (item != null) {
                 // Step 2 for podcasts: choose episodes
@@ -323,8 +326,11 @@ internal fun SearchDialog(
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     if (searched && hits.isEmpty() && error == null) Hint("Nothing found.")
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        hits.forEach { h ->
+                    LazyVerticalGrid(
+                        GridCells.Adaptive(150.dp), Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        gridItems(hits) { h ->
                             OutlinedCard(
                                 Modifier.fillMaxWidth().clickable(enabled = !busy) {
                                     if (h.kind == "feed") {
@@ -332,10 +338,14 @@ internal fun SearchDialog(
                                     } else { onLink(h.ref); onDismiss() }
                                 }
                             ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    Text(h.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    Text(h.title, maxLines = 2, style = MaterialTheme.typography.titleSmall)
-                                    if (h.subtitle.isNotBlank()) Hint(h.subtitle)
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { RemoteImage(h.image, 120.dp) }
+                                    Text(h.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                                    Text(h.title, maxLines = 3, style = MaterialTheme.typography.titleSmall)
+                                    if (h.subtitle.isNotBlank()) Text(
+                                        h.subtitle, maxLines = 2, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
