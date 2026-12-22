@@ -59,8 +59,8 @@ object Diag {
         appendLine("Spool report")
         appendLine("Build ${Updater.installedCode(ctx)} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Yoto: ${if (Yoto.isLoggedIn(ctx)) "logged in" else "not logged in"} · staged tracks: ${YotoState.files.size}")
-        appendLine("Busy: spool=${SpoolState.busy} upload=${YotoState.busy} split=${SplitState.busy} download=${DownloadState.running}")
-        listOfNotNull(SpoolState.message, YotoState.message?.takeIf { !YotoState.success }, SplitState.message, DownloadState.message)
+        appendLine("Busy: spool=${SpoolState.busy} upload=${YotoState.busy}")
+        listOfNotNull(SpoolState.message, YotoState.message?.takeIf { !YotoState.success })
             .forEach { appendLine("Message: $it") }
         val crash = File(ctx.filesDir, "last_crash.txt")
         if (crash.exists()) {
