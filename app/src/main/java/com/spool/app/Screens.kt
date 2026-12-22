@@ -956,20 +956,6 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Previews") {
-            LaunchedEffect(Unit) { PreviewTimer.load(ctx) }
-            Text("Stop a preview by itself after")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "Never", 5 to "5 min", 15 to "15 min", 30 to "30 min").forEach { (v, label) ->
-                    FilterChip(
-                        selected = PreviewTimer.minutes == v,
-                        onClick = { PreviewTimer.set(ctx, v) },
-                        label = { Text(label) }
-                    )
-                }
-            }
-        }
-
         Section("Titles") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
