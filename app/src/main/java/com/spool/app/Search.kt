@@ -32,7 +32,7 @@ import java.net.URLEncoder
 
 /** Finds things to spool without leaving the app. Every hit says which service it came from. */
 object Search {
-    class Hit(val title: String, val subtitle: String, val ref: String, val source: String, val kind: String = "link", val image: String? = null)
+    class Hit(val title: String, val subtitle: String, val ref: String, val source: String, val kind: String = "link", val image: String? = null, val description: String = "")
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -89,7 +89,8 @@ object Search {
                 val license = meta?.optJSONObject("LicenseShortName")?.optString("value").orEmpty()
                 val artist = meta?.optJSONObject("Artist")?.optString("value").orEmpty().replace(Regex("<[^>]*>"), "").trim()
                 val name = pg.optString("title").removePrefix("File:").substringBeforeLast('.').replace('_', ' ')
-                out.add(Hit(name, listOf(artist, license).filter { it.isNotBlank() }.joinToString(" · "), url, "Wikimedia Commons"))
+                val about = meta?.optJSONObject("ImageDescription")?.optString("value").orEmpty().replace(Regex("<[^>]*>"), "").trim()
+                out.add(Hit(name, listOf(artist, license).filter { it.isNotBlank() }.joinToString(" · "), url, "Wikimedia Commons", "link", null, about))
             }
         }
 
@@ -101,7 +102,7 @@ object Search {
                 if (WebAudio.direct(url) == null || !seen.add(url)) continue
                 val license = "CC " + o.optString("license").uppercase() + o.optString("license_version").let { if (it.isBlank()) "" else " $it" }
                 val from = o.optString("source").replace('_', ' ').replaceFirstChar { it.uppercase() }
-                out.add(Hit(o.optString("title"), listOf(o.optString("creator"), license, from).filter { it.isNotBlank() }.joinToString(" · "), url, "Openverse", "link", o.optString("thumbnail").ifBlank { null }))
+                out.add(Hit(o.optString("title"), listOf(o.optString("creator"), license, from).filter { it.isNotBlank() }.joinToString(" · "), url, "Openverse", "link", o.optString("thumbnail").ifBlank { null }, openverseAbout(o)))
             }
         }
         return out
@@ -148,6 +149,17 @@ object Search {
                 feed, "Podcast", "feed", o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100") }.ifBlank { null }
             )
         }
+    }
+
+    private fun openverseAbout(o: JSONObject): String {
+        val tags = o.optJSONArray("tags")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("name") } }.orEmpty()
+        val genres = o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val secs = o.optInt("duration") / 1000
+        return listOfNotNull(
+            if (secs > 0) "Length ${secs / 60}:${"%02d".format(secs % 60)}." else null,
+            genres.takeIf { it.isNotEmpty() }?.let { "Genre: ${it.joinToString(", ")}." },
+            tags.takeIf { it.isNotEmpty() }?.let { "Tags: ${it.take(10).joinToString(", ")}." }
+        ).joinToString(" ")
     }
 
     /** Podcast shows from Apple's open directory. Picking one lists its episodes. */
@@ -219,7 +231,7 @@ internal fun SearchDialog(
             title = h.title, source = h.source, image = h.image, note = h.subtitle, ref = h.ref, kind = h.kind,
             onLink = { onLink(it); onDismiss() },
             onItem = { name, item -> onItem(name, item); onDismiss() },
-            onDismiss = { detail = null }
+            onDismiss = { detail = null }, description = h.description
         )
     }
 

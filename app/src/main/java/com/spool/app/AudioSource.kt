@@ -71,6 +71,16 @@ object AudioSource {
         return out.lines().map { it.split("\t") }.filter { it.size >= 2 && it[0].matches(Regex("[A-Za-z0-9_-]{6,20}")) }
     }
 
+    /** The description text of one YouTube video, without downloading it. */
+    fun describe(ctx: Context, url: String): String {
+        init(ctx)
+        val req = YoutubeDLRequest(url)
+        req.addOption("--skip-download")
+        req.addOption("--no-playlist")
+        req.addOption("--print", "%(description)s")
+        return YoutubeDL.getInstance().execute(req).out.trim().takeIf { it != "NA" && it != "None" }.orEmpty()
+    }
+
     /** Video ids in a YouTube playlist or channel (newest 50), without downloading anything. */
     fun listPlaylistIds(ctx: Context, url: String): List<String> {
         init(ctx)

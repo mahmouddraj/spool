@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 /** One thing on a shelf. kind "feed" is a podcast feed, anything else is a link Spool already understands. */
 class DiscoverEntry(
     val title: String, val note: String, val ref: String, val source: String,
-    val kind: String = "link", val image: String? = null
+    val kind: String = "link", val image: String? = null, val description: String = ""
 )
 
 class Shelf(val title: String, val entries: List<DiscoverEntry>)
@@ -63,7 +63,7 @@ object Discover {
                         val hits = runCatching {
                             if (mode == 1) Search.kidsPodcasts(q) else Search.kidsAudio(q)
                         }.getOrDefault(emptyList())
-                        Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image) })
+                        Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image, it.description) })
                     }
                 }.map { it.await() }
             }
@@ -108,7 +108,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                 picked = null
                 goToSpool()
             },
-            onDismiss = { picked = null }
+            onDismiss = { picked = null }, description = e.description
         )
     }
 
@@ -164,8 +164,11 @@ private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
 @Composable
 internal fun DetailDialog(
     title: String, source: String, image: String?, note: String, ref: String, kind: String,
-    onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit
+    onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit,
+    description: String = ""
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var extra by remember { mutableStateOf(description) }
     var item by remember { mutableStateOf<WebAudio.Item?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -182,6 +185,10 @@ internal fun DetailDialog(
                     id != null -> WebAudio.archiveItem(id)
                     else -> null
                 }
+            }
+            // Single items (YouTube, one file): look for a description of their own
+            if (id == null && !isFeed && extra.isBlank() && Regex("youtube\\.com|youtu\\.be").containsMatchIn(ref)) {
+                extra = withContext(Dispatchers.IO) { runCatching { AudioSource.describe(ctx, ref) }.getOrDefault("") }
             }
             if (isFeed) item?.let { chosen.clear(); chosen.addAll(0 until minOf(5, it.files.size)) }
         } catch (e: Exception) {
@@ -236,8 +243,15 @@ internal fun DetailDialog(
                                 if (!isFeed && t.seconds > 0) Text(len(t.seconds), style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                    } else if (!loading && error == null) {
-                        Hint("A single item. There's no track list to show.")
+                    }
+                    if ((cur == null || cur.description.isBlank()) && !loading) {
+                        val text = extra.ifBlank { "" }
+                        if (text.isNotBlank()) Text(text.take(1200), style = MaterialTheme.typography.bodyMedium)
+                        else Text(
+                            listOf(title, note, "From $source.").filter { it.isNotBlank() }.joinToString("\n") +
+                                if (cur == null) "\n\nA single item, so there is no track list. It has no description from its source." else "",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
                 }
                 Hint("Check the licence before putting it on a card.")
