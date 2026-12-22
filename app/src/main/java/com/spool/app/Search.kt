@@ -104,6 +104,49 @@ object Search {
         return out
     }
 
+    /** Children's audio only: Internet Archive items (mostly LibriVox) whose subject says children, fairy tales, fables and so on. */
+    fun kidsAudio(q: String): List<Hit> {
+        val clean = q.replace(Regex("""[\"():\[\]{}^~*?\\/]"""), " ").trim()
+        val collections = "collection:librivoxaudio OR collection:audio_bookspoetry OR collection:oldtimeradio OR collection:audio_podcast"
+        val kids = "subject:(children OR child OR juvenile OR kids OR \"fairy tales\" OR fables OR nursery OR lullaby OR lullabies OR bedtime)"
+        val query = "(title:($clean) OR subject:($clean)) AND $kids AND ($collections) AND mediatype:audio AND -subject:(erotica OR adult OR horror)"
+        val docs = getJson(
+            "https://archive.org/advancedsearch.php?q=${enc(query)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=collection" +
+                "&rows=14&page=1&output=json&sort%5B%5D=downloads+desc"
+        ).optJSONObject("response")?.optJSONArray("docs")
+        val out = ArrayList<Hit>()
+        for (i in 0 until (docs?.length() ?: 0)) {
+            val d = docs!!.getJSONObject(i)
+            val id = d.optString("identifier")
+            val creator = d.optJSONArray("creator")?.optString(0) ?: d.optString("creator")
+            val cols = d.optJSONArray("collection")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: listOf(d.optString("collection"))
+            val source = when {
+                "librivoxaudio" in cols -> "LibriVox"
+                "oldtimeradio" in cols -> "Old-time radio (Internet Archive)"
+                else -> "Internet Archive"
+            }
+            out.add(Hit(d.optString("title").ifBlank { id }, creator, "https://archive.org/details/$id", source, "link", "https://archive.org/services/img/$id"))
+        }
+        return out
+    }
+
+    /** Podcasts in Apple's Kids & Family category, clean only. */
+    fun kidsPodcasts(q: String): List<Hit> {
+        val res = getJson("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=50&explicit=No&term=${enc(q)}").optJSONArray("results")
+        return (0 until (res?.length() ?: 0)).mapNotNull {
+            val o = res!!.getJSONObject(it)
+            val feed = o.optString("feedUrl")
+            val genres = o.optJSONArray("genres")?.let { g -> (0 until g.length()).map { i -> g.optString(i) } }.orEmpty()
+            val kids = "Kids & Family" in genres || o.optString("primaryGenreName") == "Kids & Family"
+            if (feed.isBlank() || !kids || o.optString("contentAdvisoryRating").equals("Explicit", true)) null
+            else Hit(
+                o.optString("collectionName"),
+                listOf(o.optString("artistName"), "${o.optInt("trackCount")} episodes").filter { x -> x.isNotBlank() }.joinToString(" · "),
+                feed, "Podcast", "feed", o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100") }.ifBlank { null }
+            )
+        }
+    }
+
     /** Podcast shows from Apple's open directory. Picking one lists its episodes. */
     fun podcasts(q: String): List<Hit> {
         val res = getJson("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=12&term=${enc(q)}").optJSONArray("results")

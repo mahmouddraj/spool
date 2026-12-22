@@ -34,12 +34,14 @@ class Shelf(val title: String, val entries: List<DiscoverEntry>)
 object Discover {
     /** title, search text, 0 free audio / 1 podcasts */
     private val BUILT_IN = listOf(
-        Triple("Bedtime stories", "bedtime stories children", 0),
+        Triple("Bedtime stories", "bedtime", 0),
         Triple("Fairy tales", "fairy tales", 0),
-        Triple("Aesop's fables", "aesop's fables", 0),
-        Triple("Classics for kids", "wind in the willows", 0),
-        Triple("Nature and calm sounds", "rain nature ambience", 0),
-        Triple("Story podcasts for kids", "stories for kids", 1)
+        Triple("Aesop's fables", "fables", 0),
+        Triple("Children's classics", "wind in the willows", 0),
+        Triple("Nursery rhymes and songs", "nursery rhymes", 0),
+        Triple("Lullabies", "lullaby", 0),
+        Triple("Story podcasts", "stories for kids", 1),
+        Triple("Learning podcasts", "science for kids", 1)
     )
 
     val shelves = mutableStateListOf<Shelf>()
@@ -57,10 +59,9 @@ object Discover {
             val results = coroutineScope {
                 BUILT_IN.map { (title, q, mode) ->
                     async {
-                        // Only whole playlists: audiobooks and shows with many parts, never a single clip
+                        // Kids only, and whole playlists: audiobooks and shows with many parts, never a single clip
                         val hits = runCatching {
-                            if (mode == 1) Search.podcasts(q)
-                            else Search.freeAudio(q).filter { it.source != "Wikimedia Commons" && it.source != "Openverse" }
+                            if (mode == 1) Search.kidsPodcasts(q) else Search.kidsAudio(q)
                         }.getOrDefault(emptyList())
                         Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image) })
                     }
@@ -141,7 +142,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Search", style = MaterialTheme.typography.titleMedium)
-                    Hint("YouTube, free audio, podcasts and sound effects")
+                    Hint("Anything: YouTube, free audio, podcasts and sound effects")
                 }
             }
         }
@@ -156,7 +157,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                 enabled = !Discover.loading
             ) { Text(if (Discover.loading) "Loading…" else "Refresh") }
         }
-        Hint("Shelves come from LibriVox, the Internet Archive and Apple's podcast directory. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
+        Hint("Shelves only list children's audio from LibriVox, the Internet Archive and Apple's Kids & Family podcasts. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
         Spacer(Modifier.height(8.dp))
     }
 }
