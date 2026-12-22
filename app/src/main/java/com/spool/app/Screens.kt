@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -476,7 +477,7 @@ object LibSel {
 }
 
 
-private val NAV = listOf("Spool", "Library", "Auto-add", "Settings")
+private val NAV = listOf("Spool", "Discover", "Library", "Auto-add", "Settings")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -504,17 +505,18 @@ fun Screen(vm: MainViewModel) {
         val msg = y.message
         if (msg != null && y.success && !y.busy) {
             val r = snackbar.showSnackbar(msg, actionLabel = "Library", duration = SnackbarDuration.Long)
-            if (r == SnackbarResult.ActionPerformed) tab = 1
+            if (r == SnackbarResult.ActionPerformed) tab = 2
             y.message = null
         }
     }
-    val selecting = tab == 1 && LibSel.ids.isNotEmpty()
+    val selecting = tab == 2 && LibSel.ids.isNotEmpty()
     BackHandler(enabled = selecting) { LibSel.ids.clear() }
 
     fun navIcon(i: Int) = when (i) {
         0 -> Icons.Default.Add
-        1 -> Icons.AutoMirrored.Filled.List
-        2 -> Icons.Default.Notifications
+        1 -> Icons.Default.Search
+        2 -> Icons.AutoMirrored.Filled.List
+        3 -> Icons.Default.Notifications
         else -> Icons.Default.Settings
     }
     // Wide windows (a Pixel Fold opened up, landscape) get a side rail instead of a bottom bar
@@ -530,8 +532,9 @@ fun Screen(vm: MainViewModel) {
                             selecting -> "${LibSel.ids.size} selected"
                             history -> "History"
                             tab == 0 -> "Spool"
-                            tab == 1 -> "Library"
-                            tab == 2 -> "Auto-add"
+                            tab == 1 -> "Discover"
+                            tab == 2 -> "Library"
+                            tab == 3 -> "Auto-add"
                             else -> "Settings"
                         }
                     )
@@ -583,10 +586,11 @@ fun Screen(vm: MainViewModel) {
         Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
             when {
-                tab == 3 && history -> HistoryScreen()
-                tab == 0 -> SpoolScreen(vm, goToSettings = { tab = 3 }, goToLibrary = { tab = 1 })
-                tab == 1 -> LibraryTab(vm, goToYoto = { tab = 0 }, goToSettings = { tab = 3 })
-                tab == 2 -> FollowScreen(vm)
+                tab == 4 && history -> HistoryScreen()
+                tab == 0 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
+                tab == 1 -> DiscoverScreen(goToSpool = { tab = 0 })
+                tab == 2 -> LibraryTab(vm, goToYoto = { tab = 0 }, goToSettings = { tab = 4 })
+                tab == 3 -> FollowScreen(vm)
                 else -> SettingsScreen(vm, openHistory = { history = true })
             }
         }

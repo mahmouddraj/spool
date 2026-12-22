@@ -154,12 +154,12 @@ object Search {
 @Composable
 internal fun SearchDialog(
     onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit,
-    onFeed: ((String) -> Unit)? = null
+    onFeed: ((String) -> Unit)? = null, startMode: Int? = null, startQuery: String = ""
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf(if (onFeed != null) 2 else 0) } // 0 YouTube, 1 free audio, 2 podcasts, 3 sound effects
+    var query by remember { mutableStateOf(startQuery) }
+    var mode by remember { mutableStateOf(startMode ?: if (onFeed != null) 2 else 0) } // 0 YouTube, 1 free audio, 2 podcasts, 3 sound effects
     var busy by remember { mutableStateOf(false) }
     var hits by remember { mutableStateOf<List<Search.Hit>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -208,8 +208,10 @@ internal fun SearchDialog(
         }
     }
 
+    LaunchedEffect(Unit) { if (startQuery.isNotBlank()) go() }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxWidth(0.95f).heightIn(max = 640.dp), shape = RoundedCornerShape(16.dp)) {
+        Surface(Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).heightIn(max = 640.dp), shape = RoundedCornerShape(16.dp)) {
             val item = show
             if (item != null) {
                 // Step 2 for podcasts: choose episodes
