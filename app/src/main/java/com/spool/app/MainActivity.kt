@@ -530,6 +530,21 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var coverMenu by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var askAutoIcons by remember { mutableStateOf(false) }
+    val player = remember { TrackPlayer(ctx) }
+    DisposableEffect(Unit) { onDispose { player.stop() } }
+    fun play(t: YotoTrackRow) {
+        if (player.playingKey == t.key) { player.stop(); return }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val url = Yoto.playUrl(ctx, p.cardId, t.key)
+                withContext(Dispatchers.Main) {
+                    if (url != null) player.toggleUrl(t.key, url) else err = "Yoto didn't give a link to play this track."
+                }
+            } catch (e: Exception) {
+                err = e.message
+            }
+        }
+    }
 
     /** Runs a change on Yoto in the background, then reloads the track list. */
     fun edit(listChanged: Boolean = false, block: () -> Unit) {
@@ -641,7 +656,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
-            Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.88f),
+            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.96f).fillMaxHeight(0.88f),
             shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -761,6 +776,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
+                                TextButton(onClick = { play(t) }) { Text(if (player.playingKey == t.key) "■" else "▶") }
                                 Box {
                                     TextButton(onClick = { menuFor = t.key }, enabled = !working) { Text("⋮") }
                                     DropdownMenu(expanded = menuFor == t.key, onDismissRequest = { menuFor = null }) {

@@ -511,6 +511,15 @@ fun Screen(vm: MainViewModel) {
     val selecting = tab == 1 && LibSel.ids.isNotEmpty()
     BackHandler(enabled = selecting) { LibSel.ids.clear() }
 
+    fun navIcon(i: Int) = when (i) {
+        0 -> Icons.Default.Add
+        1 -> Icons.AutoMirrored.Filled.List
+        2 -> Icons.Default.Notifications
+        else -> Icons.Default.Settings
+    }
+    // Wide windows (a Pixel Fold opened up, landscape) get a side rail instead of a bottom bar
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val wide = maxWidth >= 600.dp
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
@@ -546,29 +555,33 @@ fun Screen(vm: MainViewModel) {
             )
         },
         bottomBar = {
-            NavigationBar {
+            if (!wide) NavigationBar {
                 NAV.forEachIndexed { i, label ->
                     NavigationBarItem(
                         selected = tab == i,
                         onClick = { tab = i; history = false },
-                        icon = {
-                            Icon(
-                                when (i) {
-                                    0 -> Icons.Default.Add
-                                    1 -> Icons.AutoMirrored.Filled.List
-                                    2 -> Icons.Default.Notifications
-                                    else -> Icons.Default.Settings
-                                },
-                                contentDescription = null
-                            )
-                        },
+                        icon = { Icon(navIcon(i), contentDescription = null) },
                         label = { Text(label) }
                     )
                 }
             }
         }
     ) { inner ->
-        Column(Modifier.padding(inner).padding(horizontal = 16.dp).padding(top = 4.dp)) {
+      Row(Modifier.padding(inner).fillMaxSize()) {
+        if (wide) NavigationRail {
+            Spacer(Modifier.weight(1f))
+            NAV.forEachIndexed { i, label ->
+                NavigationRailItem(
+                    selected = tab == i,
+                    onClick = { tab = i; history = false },
+                    icon = { Icon(navIcon(i), contentDescription = null) },
+                    label = { Text(label) }
+                )
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
             when {
                 tab == 3 && history -> HistoryScreen()
                 tab == 0 -> SpoolScreen(vm, goToSettings = { tab = 3 }, goToLibrary = { tab = 1 })
@@ -577,6 +590,9 @@ fun Screen(vm: MainViewModel) {
                 else -> SettingsScreen(vm, openHistory = { history = true })
             }
         }
+        }
+      }
+    }
     }
 }
 
@@ -817,6 +833,31 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         s.message?.let {
             Text(it, color = MaterialTheme.colorScheme.error)
             CopyReportButton()
+        }
+        if (s.failed.isNotEmpty() && !working) Card(
+            Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (s.failed.size == 1) "1 link didn't work" else "${s.failed.size} links didn't work",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                s.failed.forEach { l ->
+                    Text(l.removePrefix("https://").removePrefix("www."), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        s.queue.addAll(0, s.failed.toList())
+                        s.failed.clear()
+                        s.link = ""
+                        s.fileUri = null
+                        s.message = null
+                        SpoolService.start(ctx)
+                    }, enabled = vm.yotoLoggedIn) { Text("Retry") }
+                    TextButton(onClick = { s.failed.clear() }) { Text("Dismiss") }
+                }
+            }
         }
         if (!working && !y.success) y.message?.let {
             Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {

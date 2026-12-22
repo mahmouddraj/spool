@@ -144,10 +144,32 @@ class TrackPlayer(private val ctx: Context) {
         }
     }
 
+    /** Plays a streamed track (Library). Tapping the same key again stops it. */
+    var playingKey by mutableStateOf<String?>(null)
+
+    fun toggleUrl(key: String, url: String) {
+        val wasThis = playingKey == key
+        stop()
+        if (wasThis) return
+        try {
+            val m = android.media.MediaPlayer()
+            m.setDataSource(url)
+            m.setOnPreparedListener { it.start() }
+            m.setOnCompletionListener { stop() }
+            m.setOnErrorListener { _, _, _ -> stop(); true }
+            m.prepareAsync()
+            mp = m
+            playingKey = key
+        } catch (_: Exception) {
+            stop()
+        }
+    }
+
     fun stop() {
         handler.removeCallbacksAndMessages(null)
         runCatching { mp?.release() }
         mp = null
         current = null
+        playingKey = null
     }
 }

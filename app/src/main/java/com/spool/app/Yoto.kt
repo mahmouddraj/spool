@@ -376,6 +376,23 @@ object Yoto {
         send(ctx, Request.Builder().url("$API/content/$cardId").delete())
     }
 
+    /** A short-lived streaming link for a chapter's first track, or null if Yoto gives none. */
+    fun playUrl(ctx: Context, cardId: String, chapterKey: String): String? {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId?playable=true&signingType=s3"))
+            .optJSONObject("card") ?: return null
+        val chapters = card.optJSONObject("content")?.optJSONArray("chapters") ?: return null
+        for (i in 0 until chapters.length()) {
+            val c = chapters.getJSONObject(i)
+            if (c.optString("key") != chapterKey) continue
+            val tracks = c.optJSONArray("tracks") ?: return null
+            for (j in 0 until tracks.length()) {
+                val u = tracks.getJSONObject(j).optString("trackUrl")
+                if (u.startsWith("http")) return u
+            }
+        }
+        return null
+    }
+
     /** One row per chapter of a playlist. */
     fun playlistTracks(ctx: Context, cardId: String): List<YotoTrackRow> {
         val card = send(ctx, Request.Builder().url("$API/content/$cardId")).optJSONObject("card")

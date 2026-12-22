@@ -50,6 +50,7 @@ object SpoolState {
 
     // Links waiting their turn, processed one after another
     val queue = mutableStateListOf<String>()
+    val failed = mutableStateListOf<String>()   // links whose last run failed, offered for retry
     val webPicks = HashMap<String, WebAudio.Item>() // podcast episodes or web audio chosen in search
     val picks = HashMap<String, PlaylistInfo>() // search results waiting to be spooled, keyed by their link text
     var cleanTitles by mutableStateOf(true)    // tidy "(Official Video)" and similar from titles
@@ -357,6 +358,8 @@ class SpoolService : Service() {
             .apply { acquire(6 * 60 * 60 * 1000L) }
         var handedOff = false
         var finalText = ""
+        var runLinks: List<String> = emptyList()
+        s.failed.clear()
         try {
             if (!Yoto.isLoggedIn(this)) error("Log in to Yoto first (Yoto tab)")
             if (y.busy) error("A Yoto upload is already running")
@@ -381,6 +384,7 @@ class SpoolService : Service() {
                     links.addAll(s.queue)
                     s.queue.clear()
                 }
+                runLinks = links.toList()
                 var failed = 0
                 for ((n, link) in links.withIndex()) {
                     if (cancelled()) throw CancellationException("cancelled")
@@ -518,6 +522,7 @@ class SpoolService : Service() {
             finalText = "Cancelled"
         } catch (e: Throwable) {
             Diag.error("spool", e)
+            runLinks.forEach { if (it !in s.failed) s.failed.add(it) }
             s.message = e.message ?: "Something went wrong"
             finalText = s.message!!
         } finally {
