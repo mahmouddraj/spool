@@ -469,6 +469,13 @@ private fun UpdateDialog() {
 
 // ---------- app shell ----------
 
+/** One snackbar for the whole app, plus things waiting out their Undo time. */
+object Snack {
+    val host = SnackbarHostState()
+    val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+    val hidden = mutableStateListOf<String>()
+}
+
 /** Library selection lives here so the top app bar can show its actions. action: 1 rename, 2 merge, 3 delete. */
 object LibSel {
     val ids = mutableStateListOf<String>()
@@ -499,7 +506,7 @@ fun Screen(vm: MainViewModel) {
     }
     BackHandler(enabled = history) { history = false }
     LaunchedEffect(tab) { LibSel.ids.clear() }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = Snack.host
     val y = YotoState
     LaunchedEffect(y.message, y.success, y.busy) {
         val msg = y.message
@@ -943,6 +950,20 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     FilterChip(
                         selected = y.fadeOutSec == v,
                         onClick = { y.fadeOutSec = v; y.saveOptions(ctx) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        Section("Previews") {
+            LaunchedEffect(Unit) { PreviewTimer.load(ctx) }
+            Text("Stop a preview by itself after")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Never", 5 to "5 min", 15 to "15 min", 30 to "30 min").forEach { (v, label) ->
+                    FilterChip(
+                        selected = PreviewTimer.minutes == v,
+                        onClick = { PreviewTimer.set(ctx, v) },
                         label = { Text(label) }
                     )
                 }

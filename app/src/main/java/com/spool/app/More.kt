@@ -117,6 +117,18 @@ internal fun HistoryScreen() {
 }
 
 /** Plays one track at a time in the review screen, optionally just the trimmed part. */
+/** Minutes after which a preview stops by itself. 0 means never. Set in Settings. */
+object PreviewTimer {
+    var minutes by mutableStateOf(15)
+
+    fun load(ctx: Context) { minutes = ctx.getSharedPreferences("prefs", 0).getInt("preview_timer", 15) }
+
+    fun set(ctx: Context, m: Int) {
+        minutes = m
+        ctx.getSharedPreferences("prefs", 0).edit().putInt("preview_timer", m).apply()
+    }
+}
+
 class TrackPlayer(private val ctx: Context) {
     var current by mutableStateOf<YotoFile?>(null)
     private var mp: android.media.MediaPlayer? = null
@@ -132,6 +144,7 @@ class TrackPlayer(private val ctx: Context) {
             m.setOnPreparedListener {
                 it.seekTo(startMs)
                 it.start()
+                startTimer()
                 if (endMs != null && endMs > startMs) handler.postDelayed({ stop() }, (endMs - startMs).toLong())
             }
             m.setOnCompletionListener { stop() }
@@ -154,7 +167,7 @@ class TrackPlayer(private val ctx: Context) {
         try {
             val m = android.media.MediaPlayer()
             m.setDataSource(url)
-            m.setOnPreparedListener { it.start() }
+            m.setOnPreparedListener { it.start(); startTimer() }
             m.setOnCompletionListener { stop() }
             m.setOnErrorListener { _, _, _ -> stop(); true }
             m.prepareAsync()
@@ -163,6 +176,12 @@ class TrackPlayer(private val ctx: Context) {
         } catch (_: Exception) {
             stop()
         }
+    }
+
+    private fun startTimer() {
+        PreviewTimer.load(ctx)
+        val min = PreviewTimer.minutes
+        if (min > 0) handler.postDelayed({ stop() }, min * 60_000L)
     }
 
     fun stop() {

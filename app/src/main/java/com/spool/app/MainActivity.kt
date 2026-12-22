@@ -297,7 +297,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 lib.playlists = Yoto.myPlaylists(ctx)
                 // Fill in track counts and lengths in the background
                 scope.launch(Dispatchers.IO) {
-                    lib.playlists.take(40).forEach { p ->
+                    lib.playlists.take(100).forEach { p ->
                         if (p.cardId !in lib.info) {
                             runCatching { Yoto.cardInfo(ctx, p.cardId) }.getOrNull()?.let { lib.info[p.cardId] = it }
                             kotlinx.coroutines.delay(100)
@@ -328,9 +328,33 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         return
     }
     val selected = LibSel.ids
-    var confirmDelete by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showMerge by remember { mutableStateOf(false) }
+    var sort by remember { mutableStateOf(0) }  // 0 newest, 1 largest, 2 longest, 3 A to Z
+    fun deleteWithUndo() {
+        val ids = selected.toList()
+        if (ids.isEmpty()) return
+        selected.clear()
+        Snack.hidden.addAll(ids)
+        val app = ctx.applicationContext
+        Snack.scope.launch {
+            val res = Snack.host.showSnackbar(
+                if (ids.size == 1) "Playlist deleted" else "${ids.size} playlists deleted",
+                actionLabel = "Undo", duration = SnackbarDuration.Long
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                Snack.hidden.removeAll(ids)
+            } else {
+                var failed = 0
+                withContext(Dispatchers.IO) {
+                    ids.forEach { id -> runCatching { Yoto.deleteCard(app, id) }.onFailure { failed++ } }
+                    runCatching { Yoto.myPlaylists(app) }.getOrNull()?.let { lib.playlists = it }
+                }
+                Snack.hidden.removeAll(ids)
+                if (failed > 0) lib.error = "$failed couldn't be deleted"
+            }
+        }
+    }
     var findText by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
@@ -339,7 +363,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         when (LibSel.action) {
             1 -> showRename = true
             2 -> showMerge = true
-            3 -> confirmDelete = true
+            3 -> deleteWithUndo()
         }
         LibSel.action = 0
     }
@@ -401,27 +425,6 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         },
         onDismiss = { showMerge = false }
     )
-    if (confirmDelete) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { confirmDelete = false },
-        title = { Text("Delete ${selected.size} playlist(s)?") },
-        text = { Text("They are removed from your Yoto account. This can't be undone.") },
-        confirmButton = {
-            TextButton(onClick = {
-                confirmDelete = false
-                deleting = true
-                val ids = selected.toList()
-                scope.launch(Dispatchers.IO) {
-                    var failed = 0
-                    ids.forEach { id -> runCatching { Yoto.deleteCard(ctx, id) }.onFailure { failed++ } }
-                    selected.clear()
-                    deleting = false
-                    if (failed > 0) lib.error = "$failed couldn't be deleted"
-                    refresh()
-                }
-            }) { Text("Delete") }
-        },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } }
-    )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -444,8 +447,31 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             )
         }
         lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        val visible = lib.playlists.filter { it.cardId !in Snack.hidden }
+        val loadedInfo = visible.mapNotNull { lib.info[it.cardId] }
+        if (loadedInfo.isNotEmpty()) {
+            val mb = loadedInfo.sumOf { it.bytes } / 1_000_000.0
+            val hrs = loadedInfo.sumOf { it.seconds } / 3600.0
+            Text(
+                "%d playlists · %s · %.1f hours".format(
+                    visible.size, if (mb >= 1000) "%.2f GB".format(mb / 1000) else "%.0f MB".format(mb), hrs
+                ) + if (loadedInfo.size < visible.size) " (of ${loadedInfo.size} checked so far)" else "",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Newest", "Largest", "Longest", "A–Z").forEachIndexed { i, label ->
+                FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(label) })
+            }
+        }
+        val ordered = when (sort) {
+            1 -> visible.sortedByDescending { lib.info[it.cardId]?.bytes ?: -1L }
+            2 -> visible.sortedByDescending { lib.info[it.cardId]?.seconds ?: -1 }
+            3 -> visible.sortedBy { it.title.lowercase() }
+            else -> visible
+        }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(lib.playlists) { p ->
+            items(ordered, key = { it.cardId }) { p ->
                 val isSel = p.cardId in selected
                 fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
                 Card(
@@ -481,10 +507,15 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                                     if (sec >= 3600) "%d:%02d:%02d".format(sec / 3600, sec % 3600 / 60, sec % 60)
                                     else "%d:%02d".format(sec / 60, sec % 60)
                                 }
+                                val size = if (inf.bytes >= 1_000_000) "%.0f MB".format(inf.bytes / 1_000_000.0) else ""
                                 Text(
-                                    "${inf.tracks} tracks · $len" + (warn?.let { " · $it" } ?: ""),
+                                    "${inf.tracks} tracks · $len" + (if (size.isNotEmpty()) " · $size" else "") + (warn?.let { " · $it" } ?: ""),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (warn != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (sort == 1 && inf.bytes > 0) LinearProgressIndicator(
+                                    progress = { (inf.bytes / (500L * 1024 * 1024).toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                                 )
                             }
                         }
@@ -523,7 +554,29 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var working by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf(p.title) }
     var coverUrl by remember { mutableStateOf(p.coverUrl) }
-    var confirm by remember { mutableStateOf<YotoTrackRow?>(null) }
+    val snack = remember { SnackbarHostState() }
+    val pending = remember { mutableStateListOf<String>() }      // removals waiting out the Undo time
+    val hiddenKeys = remember { mutableStateListOf<String>() }   // removed tracks not shown any more
+    val appCtx = ctx.applicationContext
+    fun commitRemove(key: String) {
+        if (!pending.remove(key)) return
+        Snack.scope.launch(Dispatchers.IO) {
+            runCatching { Yoto.removeChapter(appCtx, p.cardId, key) }.onFailure { err = it.message }
+            withContext(Dispatchers.Main) { version++; onChanged() }
+        }
+    }
+    DisposableEffect(Unit) { onDispose { pending.toList().forEach { commitRemove(it) } } }
+    fun removeTrack(t: YotoTrackRow) {
+        pending.add(t.key)
+        hiddenKeys.add(t.key)
+        scope.launch {
+            val res = snack.showSnackbar("Removed \"${t.title}\"", actionLabel = "Undo", duration = SnackbarDuration.Long)
+            if (res == SnackbarResult.ActionPerformed) {
+                pending.remove(t.key)
+                hiddenKeys.remove(t.key)
+            } else commitRemove(t.key)
+        }
+    }
     var renameTrack by remember { mutableStateOf<YotoTrackRow?>(null) }
     var renamePlaylist by remember { mutableStateOf(false) }
     var iconTrack by remember { mutableStateOf<YotoTrackRow?>(null) }
@@ -569,6 +622,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
             try {
                 runCatching { YotoIcons.load(ctx) }
                 tracks = Yoto.playlistTracks(ctx, p.cardId)
+                withContext(Dispatchers.Main) { hiddenKeys.retainAll(pending) }
             } catch (e: Exception) {
                 err = e.message
             }
@@ -583,25 +637,6 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
         }
     }
 
-    confirm?.let { t ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text("Remove this track?") },
-            text = {
-                Text(
-                    "\"${t.title}\" will be removed from \"$title\". " +
-                        "Spool can't undo this, but you can add the audio again later."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = null
-                    edit { Yoto.removeChapter(ctx, p.cardId, t.key) }
-                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } }
-        )
-    }
     if (askAutoIcons) {
         AlertDialog(
             onDismissRequest = { askAutoIcons = false },
@@ -660,6 +695,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
             Modifier.widthIn(max = 640.dp).fillMaxWidth(0.96f).fillMaxHeight(0.88f),
             shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
         ) {
+            Box {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box {
@@ -688,7 +724,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 val list = tracks
                 // Local copy that follows the finger while a track is being dragged
                 val shown = remember { mutableStateListOf<YotoTrackRow>() }
-                LaunchedEffect(tracks) { shown.clear(); shown.addAll(tracks.orEmpty()) }
+                LaunchedEffect(tracks, hiddenKeys.size) { shown.clear(); shown.addAll(tracks.orEmpty().filter { it.key !in hiddenKeys }) }
                 val lstate = rememberLazyListState()
                 var dragKey by remember { mutableStateOf<String?>(null) }
                 var dragStart by remember { mutableStateOf(0) }
@@ -799,7 +835,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
-                                            onClick = { menuFor = null; confirm = t }
+                                            onClick = { menuFor = null; removeTrack(t) }
                                         )
                                     }
                                 }
@@ -817,6 +853,8 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
+            }
+            SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
             }
         }
     }
