@@ -9,8 +9,17 @@ import java.util.concurrent.TimeUnit
 
 /** Plain web audio: Internet Archive items (which include LibriVox books) and direct links to audio files. */
 object WebAudio {
-    class Track(val title: String, val url: String, val ext: String)
-    class Item(val title: String, val files: List<Track>, val cover: String? = null)
+    class Track(val title: String, val url: String, val ext: String, val seconds: Int = 0)
+    class Item(val title: String, val files: List<Track>, val cover: String? = null, val description: String = "")
+
+    private fun plain(html: String): String =
+        if (html.isBlank()) "" else android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_COMPACT).toString().trim()
+
+    private fun secondsOf(v: String): Int {
+        if (v.isBlank()) return 0
+        if (':' in v) return v.split(':').fold(0) { acc, p -> acc * 60 + (p.toDoubleOrNull()?.toInt() ?: 0) }
+        return v.toDoubleOrNull()?.toInt() ?: 0
+    }
 
     private val DIRECT = Regex("""^https?://\S+?\.(mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac)(\?\S*)?$""", RegexOption.IGNORE_CASE)
     private val client get() = httpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
@@ -50,6 +59,7 @@ object WebAudio {
             parser.setInput(r.body!!.byteStream(), null)
             var title = ""
             var cover: String? = null
+            var desc = ""
             val tracks = ArrayList<Track>()
             var inItem = false
             var itemTitle = ""
@@ -62,6 +72,7 @@ object WebAudio {
                         "item" -> { inItem = true; itemTitle = ""; enc = null; encType = "" }
                         "title" -> { val t = parser.nextText(); if (inItem) itemTitle = t else if (title.isBlank()) title = t }
                         "enclosure" -> if (inItem) { enc = parser.getAttributeValue(null, "url"); encType = parser.getAttributeValue(null, "type").orEmpty() }
+                        "description", "itunes:summary" -> { val d = parser.nextText(); if (!inItem && desc.isBlank()) desc = d }
                         "itunes:image", "image" -> if (!inItem && cover == null) cover = parser.getAttributeValue(null, "href")
                     }
                 } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG && parser.name == "item") {
@@ -80,7 +91,7 @@ object WebAudio {
                 ev = parser.next()
             }
             if (tracks.isEmpty()) error("No episodes found in that feed")
-            return Item(title.trim().ifBlank { "Podcast" }, tracks, cover)
+            return Item(title.trim().ifBlank { "Podcast" }, tracks, cover, plain(desc))
         }
     }
 
@@ -97,6 +108,7 @@ object WebAudio {
             JSONObject(it.body!!.string())
         }
         val title = o.optJSONObject("metadata")?.let { str(it, "title") }?.ifBlank { null } ?: id
+        val description = plain(o.optJSONObject("metadata")?.let { m -> m.optJSONArray("description")?.let { a -> (0 until a.length()).joinToString("\n") { a.optString(it) } } ?: m.optString("description") }.orEmpty())
         val arr = o.optJSONArray("files") ?: error("That item has no files")
         val all = (0 until arr.length()).map { arr.getJSONObject(it) }
         val prefer = listOf(
@@ -113,10 +125,11 @@ object WebAudio {
             Track(
                 it.optString("title").ifBlank { name.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ') },
                 "https://archive.org/download/$id/" + name.split("/").joinToString("/") { p -> java.net.URLEncoder.encode(p, "UTF-8").replace("+", "%20") },
-                name.substringAfterLast('.', "mp3").lowercase()
+                name.substringAfterLast('.', "mp3").lowercase(),
+                secondsOf(it.optString("length"))
             )
         }
-        return Item(title, tracks)
+        return Item(title, tracks, null, description)
     }
 
     /** Downloads a file. Returns the file name the server suggested, if any. */

@@ -212,6 +212,16 @@ internal fun SearchDialog(
     var searched by remember { mutableStateOf(false) }
     var show by remember { mutableStateOf<WebAudio.Item?>(null) } // a podcast's episodes
     val chosen = remember { mutableStateListOf<Int>() }
+    var detail by remember { mutableStateOf<Search.Hit?>(null) }
+
+    detail?.let { h ->
+        DetailDialog(
+            title = h.title, source = h.source, image = h.image, note = h.subtitle, ref = h.ref, kind = h.kind,
+            onLink = { onLink(it); onDismiss() },
+            onItem = { name, item -> onItem(name, item); onDismiss() },
+            onDismiss = { detail = null }
+        )
+    }
 
     fun openFeed(url: String) {
         busy = true
@@ -333,9 +343,7 @@ internal fun SearchDialog(
                         gridItems(hits) { h ->
                             OutlinedCard(
                                 Modifier.fillMaxWidth().clickable(enabled = !busy) {
-                                    if (h.kind == "feed") {
-                                        if (onFeed != null) { onFeed(h.ref); onDismiss() } else openFeed(h.ref)
-                                    } else { onLink(h.ref); onDismiss() }
+                                    if (onFeed != null && h.kind == "feed") { onFeed(h.ref); onDismiss() } else detail = h
                                 }
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

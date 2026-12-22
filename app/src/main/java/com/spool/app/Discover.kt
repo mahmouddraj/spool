@@ -82,7 +82,6 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var showSearch by remember { mutableStateOf(false) }
-    var feedStart by remember { mutableStateOf<String?>(null) }
     var picked by remember { mutableStateOf<DiscoverEntry?>(null) }
     LaunchedEffect(Unit) { Discover.load(ctx) }
 
@@ -97,43 +96,19 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         },
         onDismiss = { showSearch = false }
     )
-    feedStart?.let { feed ->
-        SearchDialog(
-            onLink = { SpoolState.link = it; SpoolState.fileUri = null; goToSpool() },
+    picked?.let { e ->
+        DetailDialog(
+            title = e.title, source = e.source, image = e.image, note = e.note, ref = e.ref, kind = e.kind,
+            onLink = { SpoolState.link = it; SpoolState.fileUri = null; picked = null; goToSpool() },
             onItem = { name, item ->
                 val key = "🎙 $name"
                 SpoolState.webPicks[key] = item
                 SpoolState.link = key
                 SpoolState.fileUri = null
+                picked = null
                 goToSpool()
             },
-            onDismiss = { feedStart = null },
-            startMode = 2, startQuery = feed
-        )
-    }
-    picked?.let { e ->
-        AlertDialog(
-            onDismissRequest = { picked = null },
-            title = { Text(e.title, maxLines = 3) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(e.source, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    if (e.note.isNotBlank()) Text(e.note)
-                    Hint("Check the licence before putting it on a card. Spool only lists free sources, but it can't check each item.")
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    picked = null
-                    if (e.kind == "feed") feedStart = e.ref
-                    else {
-                        SpoolState.link = e.ref
-                        SpoolState.fileUri = null
-                        goToSpool()
-                    }
-                }) { Text(if (e.kind == "feed") "Pick episodes" else "Make a playlist") }
-            },
-            dismissButton = { TextButton(onClick = { picked = null }) { Text("Cancel") } }
+            onDismiss = { picked = null }
         )
     }
 
@@ -178,6 +153,106 @@ private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+
+/** What a card is: a description, the tracks if it's a playlist, and a button to send it to Spool. */
+@Composable
+internal fun DetailDialog(
+    title: String, source: String, image: String?, note: String, ref: String, kind: String,
+    onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit
+) {
+    var item by remember { mutableStateOf<WebAudio.Item?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val chosen = remember { mutableStateListOf<Int>() }
+    val isFeed = kind == "feed"
+    LaunchedEffect(ref) {
+        loading = true
+        error = null
+        try {
+            val id = WebAudio.archiveId(ref)
+            item = withContext(Dispatchers.IO) {
+                when {
+                    isFeed -> WebAudio.feed(ref)
+                    id != null -> WebAudio.archiveItem(id)
+                    else -> null
+                }
+            }
+            if (isFeed) item?.let { chosen.clear(); chosen.addAll(0 until minOf(5, cur.files.size)) }
+        } catch (e: Exception) {
+            error = e.message ?: "Couldn't load the details"
+        }
+        loading = false
+    }
+    fun len(s: Int) = if (s <= 0) "" else if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).fillMaxHeight(0.9f),
+            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RemoteImage(image, 96.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(source, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 4)
+                        if (note.isNotBlank()) Hint(note)
+                    }
+                }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    val cur = item
+                    if (cur != null) {
+                        if (cur.description.isNotBlank()) Text(cur.description.take(1200), style = MaterialTheme.typography.bodyMedium)
+                        val total = cur.files.sumOf { f -> f.seconds }
+                        Text(
+                            (if (isFeed) "Episodes (newest first)" else "${cur.files.size} track" + (if (cur.files.size == 1) "" else "s")) +
+                                (if (total > 0) " · ${len(total)}" else ""),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        if (isFeed) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { chosen.clear(); chosen.addAll(0 until minOf(5, cur.files.size)) }) { Text("Latest 5") }
+                            OutlinedButton(onClick = { chosen.clear(); chosen.addAll(cur.files.indices) }) { Text("All ${cur.files.size}") }
+                            TextButton(onClick = { chosen.clear() }) { Text("None") }
+                        }
+                        cur.files.forEachIndexed { i, t ->
+                            Row(
+                                Modifier.fillMaxWidth().then(if (isFeed) Modifier.clickable { if (i in chosen) chosen.remove(i) else chosen.add(i) } else Modifier),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isFeed) Checkbox(checked = i in chosen, onCheckedChange = { c -> if (c) chosen.add(i) else chosen.remove(i) })
+                                else Text("${i + 1}.", Modifier.width(32.dp), style = MaterialTheme.typography.bodySmall)
+                                Text(t.title, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                                if (!isFeed && t.seconds > 0) Text(len(t.seconds), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    } else if (!loading && error == null) {
+                        Hint("A single item. There's no track list to show.")
+                    }
+                }
+                Hint("Check the licence before putting it on a card.")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    val loaded = item
+                    Button(
+                        enabled = !loading && (!isFeed || chosen.isNotEmpty()),
+                        onClick = {
+                            if (isFeed && loaded != null) {
+                                val pick = chosen.sortedDescending().map { loaded.files[it] } // oldest first
+                                onItem(loaded.title, WebAudio.Item(loaded.title, pick, loaded.cover))
+                            } else onLink(ref)
+                        }
+                    ) { Text(if (isFeed) "Add ${chosen.size} episode(s) to Spool" else "Add to Spool") }
                 }
             }
         }
