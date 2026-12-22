@@ -17,6 +17,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -653,7 +661,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 2)
-                        Text("Tap the cover to change it", style = MaterialTheme.typography.bodySmall)
+                        Text("Tap the cover to change it. Press and hold a track to move it.", style = MaterialTheme.typography.bodySmall)
                     }
                     TextButton(onClick = { renamePlaylist = true }, enabled = !working) { Text("Rename") }
                 }
@@ -661,12 +669,66 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
                 val list = tracks
+                // Local copy that follows the finger while a track is being dragged
+                val shown = remember { mutableStateListOf<YotoTrackRow>() }
+                LaunchedEffect(tracks) { shown.clear(); shown.addAll(tracks.orEmpty()) }
+                val lstate = rememberLazyListState()
+                var dragKey by remember { mutableStateOf<String?>(null) }
+                var dragStart by remember { mutableStateOf(0) }
+                var dragY by remember { mutableStateOf(0f) }
                 when {
                     list == null && err == null -> Text("Loading…")
                     list != null && list.isEmpty() -> Text("No tracks in this playlist")
-                    list != null -> LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        itemsIndexed(list) { i, t ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    list != null -> LazyColumn(Modifier.weight(1f), state = lstate, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(shown, key = { _, t -> t.key }) { i, t ->
+                            val dragging = dragKey == t.key
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .zIndex(if (dragging) 1f else 0f)
+                                    .graphicsLayer { translationY = if (dragging) dragY else 0f }
+                                    .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                    .pointerInput(t.key, working) {
+                                        if (!working) detectDragGesturesAfterLongPress(
+                                            onDragStart = {
+                                                dragKey = t.key
+                                                dragStart = shown.indexOfFirst { it.key == t.key }
+                                                dragY = 0f
+                                            },
+                                            onDrag = { change, d ->
+                                                change.consume()
+                                                dragY += d.y
+                                                val info = lstate.layoutInfo.visibleItemsInfo
+                                                val cur = info.firstOrNull { it.key == t.key }
+                                                if (cur != null) {
+                                                    val center = cur.offset + cur.size / 2f + dragY
+                                                    val target = info.firstOrNull {
+                                                        it.key != t.key && center >= it.offset && center <= it.offset + it.size
+                                                    }
+                                                    if (target != null) {
+                                                        val from = shown.indexOfFirst { it.key == t.key }
+                                                        val to = shown.indexOfFirst { it.key == target.key }
+                                                        if (from >= 0 && to >= 0) {
+                                                            shown.add(to, shown.removeAt(from))
+                                                            dragY -= (target.offset - cur.offset)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                val delta = shown.indexOfFirst { it.key == t.key } - dragStart
+                                                dragKey = null
+                                                dragY = 0f
+                                                if (delta != 0) edit { Yoto.moveChapter(ctx, p.cardId, t.key, delta) }
+                                            },
+                                            onDragCancel = {
+                                                dragKey = null
+                                                dragY = 0f
+                                                shown.clear(); shown.addAll(tracks.orEmpty())
+                                            }
+                                        )
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(Modifier.size(40.dp).clickable(enabled = !working) { iconTrack = t }) {
                                     RemoteImage(t.iconUrl, 40.dp, crisp = true)
                                 }
@@ -693,7 +755,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                             text = { Text("Move up") },
                                             onClick = { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, -1) } }
                                         )
-                                        if (i < list.size - 1) DropdownMenuItem(
+                                        if (i < shown.size - 1) DropdownMenuItem(
                                             text = { Text("Move down") },
                                             onClick = { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, 1) } }
                                         )
