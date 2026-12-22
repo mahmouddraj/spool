@@ -183,7 +183,7 @@ internal fun DetailDialog(
                     else -> null
                 }
             }
-            if (isFeed) item?.let { chosen.clear(); chosen.addAll(0 until minOf(5, cur.files.size)) }
+            if (isFeed) item?.let { chosen.clear(); chosen.addAll(0 until minOf(5, it.files.size)) }
         } catch (e: Exception) {
             error = e.message ?: "Couldn't load the details"
         }
