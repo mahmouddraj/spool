@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -676,6 +677,41 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 var dragKey by remember { mutableStateOf<String?>(null) }
                 var dragStart by remember { mutableStateOf(0) }
                 var dragY by remember { mutableStateOf(0f) }
+                fun checkSwap(key: String) {
+                    val info = lstate.layoutInfo.visibleItemsInfo
+                    val cur = info.firstOrNull { it.key == key } ?: return
+                    val center = cur.offset + cur.size / 2f + dragY
+                    val target = info.firstOrNull { it.key != key && center >= it.offset && center <= it.offset + it.size } ?: return
+                    val from = shown.indexOfFirst { it.key == key }
+                    val to = shown.indexOfFirst { it.key == target.key }
+                    if (from >= 0 && to >= 0) {
+                        shown.add(to, shown.removeAt(from))
+                        dragY -= (target.offset - cur.offset)
+                    }
+                }
+                // Scroll the list while a track is held near the top or bottom edge
+                LaunchedEffect(dragKey) {
+                    val key = dragKey ?: return@LaunchedEffect
+                    while (true) {
+                        val li = lstate.layoutInfo
+                        val cur = li.visibleItemsInfo.firstOrNull { it.key == key }
+                        if (cur != null) {
+                            val top = cur.offset + dragY
+                            val bottom = top + cur.size
+                            val zone = cur.size * 0.6f
+                            val dy = when {
+                                top < li.viewportStartOffset + zone -> -20f
+                                bottom > li.viewportEndOffset - zone -> 20f
+                                else -> 0f
+                            }
+                            if (dy != 0f) {
+                                dragY += lstate.scrollBy(dy)
+                                checkSwap(key)
+                            }
+                        }
+                        kotlinx.coroutines.delay(16)
+                    }
+                }
                 when {
                     list == null && err == null -> Text("Loading…")
                     list != null && list.isEmpty() -> Text("No tracks in this playlist")
@@ -697,22 +733,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                             onDrag = { change, d ->
                                                 change.consume()
                                                 dragY += d.y
-                                                val info = lstate.layoutInfo.visibleItemsInfo
-                                                val cur = info.firstOrNull { it.key == t.key }
-                                                if (cur != null) {
-                                                    val center = cur.offset + cur.size / 2f + dragY
-                                                    val target = info.firstOrNull {
-                                                        it.key != t.key && center >= it.offset && center <= it.offset + it.size
-                                                    }
-                                                    if (target != null) {
-                                                        val from = shown.indexOfFirst { it.key == t.key }
-                                                        val to = shown.indexOfFirst { it.key == target.key }
-                                                        if (from >= 0 && to >= 0) {
-                                                            shown.add(to, shown.removeAt(from))
-                                                            dragY -= (target.offset - cur.offset)
-                                                        }
-                                                    }
-                                                }
+                                                checkSwap(t.key)
                                             },
                                             onDragEnd = {
                                                 val delta = shown.indexOfFirst { it.key == t.key } - dragStart
