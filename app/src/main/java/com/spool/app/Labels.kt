@@ -64,7 +64,7 @@ object Labels {
 
     /** textPos 0 bottom, 1 top, 2 none. fit 0 fill the label (crops), 1 fit inside. frame 0 none, 1 thin line, 2 thick border. */
     data class Style(
-        val title: String, val textPos: Int = 0, val lightText: Boolean = true,
+        val title: String, val textPos: Int = 2, val lightText: Boolean = true,
         val bg: Int = 0, val fit: Int = 0, val frame: Int = 0,
         val zoom: Float = 1f, val panX: Float = 0f, val panY: Float = 0f
     )
@@ -75,12 +75,12 @@ object Labels {
     data class Sheet(val paper: Int = 0, val small: Boolean = false, val guides: Boolean = true, val rounded: Boolean = false, val bleed: Boolean = false)
 
     val THEMES: List<Pair<String, (Style) -> Style>> = listOf(
-        "Classic" to { s: Style -> s.copy(textPos = 0, lightText = true, fit = 0, frame = 0, zoom = 1f, panX = 0f, panY = 0f) },
-        "Bold" to { s: Style -> s.copy(bg = 1, fit = 1, textPos = 1, lightText = true, frame = 1) },
-        "Night" to { s: Style -> s.copy(bg = 8, fit = 1, textPos = 0, lightText = true, frame = 1) },
-        "Sunshine" to { s: Style -> s.copy(bg = 3, fit = 1, textPos = 1, lightText = false, frame = 2) },
-        "Ocean" to { s: Style -> s.copy(bg = 5, fit = 1, textPos = 0, lightText = true, frame = 2) },
-        "Minimal" to { s: Style -> s.copy(bg = 7, fit = 1, textPos = 0, lightText = false, frame = 0) }
+        "Classic" to { s: Style -> s.copy(lightText = true, fit = 0, frame = 0, zoom = 1f, panX = 0f, panY = 0f) },
+        "Bold" to { s: Style -> s.copy(bg = 1, fit = 1, lightText = true, frame = 1) },
+        "Night" to { s: Style -> s.copy(bg = 8, fit = 1, lightText = true, frame = 1) },
+        "Sunshine" to { s: Style -> s.copy(bg = 3, fit = 1, lightText = false, frame = 2) },
+        "Ocean" to { s: Style -> s.copy(bg = 5, fit = 1, lightText = true, frame = 2) },
+        "Minimal" to { s: Style -> s.copy(bg = 7, fit = 1, lightText = false, frame = 0) }
     )
 
     /** Size the picture is drawn at inside a w x h label. */
@@ -366,7 +366,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                         }
                     }
                     Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         when (tab) {
@@ -460,7 +460,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                 }
 
                 if (wide) {
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         header()
                         Row(Modifier.weight(1f)) {
                             Column(Modifier.weight(1f)) {
@@ -472,7 +472,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                         header()
                         previewBox(Modifier.fillMaxWidth().fillMaxHeight(0.40f))
                         strip()
