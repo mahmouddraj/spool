@@ -317,13 +317,22 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         NeedYoto(goToSettings)
         return
     }
-    val selected = remember { mutableStateListOf<String>() }
+    val selected = LibSel.ids
     var confirmDelete by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showMerge by remember { mutableStateOf(false) }
     var findText by remember { mutableStateOf("") }
     var replaceText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf(false) }
+    LaunchedEffect(deleting) { LibSel.busy = deleting }
+    LaunchedEffect(LibSel.action) {
+        when (LibSel.action) {
+            1 -> showRename = true
+            2 -> showMerge = true
+            3 -> confirmDelete = true
+        }
+        LibSel.action = 0
+    }
     fun norm(t: String) = t.trim().lowercase()
     val dupes = lib.playlists.groupBy { norm(it.title) }.filterValues { it.size > 1 }
     val dupeIds = dupes.values.flatten().map { it.cardId }.toSet()
@@ -411,17 +420,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 Text(if (lib.loading) "Loading…" else "Refresh")
             }
         }
-        if (selected.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${selected.size} selected", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                TextButton(onClick = { selected.clear() }) { Text("Clear") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { showRename = true }, enabled = !deleting) { Text("Rename") }
-                OutlinedButton(onClick = { showMerge = true }, enabled = !deleting && selected.size >= 2) { Text("Merge") }
-                Button(onClick = { confirmDelete = true }, enabled = !deleting) { Text(if (deleting) "Working…" else "Delete") }
-            }
-        } else {
+        if (selected.isEmpty()) {
             if (dupes.isNotEmpty()) OutlinedButton(
                 onClick = {
                     // keep the newest of each group, select the older copies

@@ -19,6 +19,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -466,6 +468,14 @@ private fun UpdateDialog() {
 
 // ---------- app shell ----------
 
+/** Library selection lives here so the top app bar can show its actions. action: 1 rename, 2 merge, 3 delete. */
+object LibSel {
+    val ids = mutableStateListOf<String>()
+    var action by mutableStateOf(0)
+    var busy by mutableStateOf(false)
+}
+
+
 private val NAV = listOf("Spool", "Library", "Auto-add", "Settings")
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -487,13 +497,28 @@ fun Screen(vm: MainViewModel) {
         }
     }
     BackHandler(enabled = history) { history = false }
+    LaunchedEffect(tab) { LibSel.ids.clear() }
+    val snackbar = remember { SnackbarHostState() }
+    val y = YotoState
+    LaunchedEffect(y.message, y.success, y.busy) {
+        val msg = y.message
+        if (msg != null && y.success && !y.busy) {
+            val r = snackbar.showSnackbar(msg, actionLabel = "Library", duration = SnackbarDuration.Long)
+            if (r == SnackbarResult.ActionPerformed) tab = 1
+            y.message = null
+        }
+    }
+    val selecting = tab == 1 && LibSel.ids.isNotEmpty()
+    BackHandler(enabled = selecting) { LibSel.ids.clear() }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = {
                     Text(
                         when {
+                            selecting -> "${LibSel.ids.size} selected"
                             history -> "History"
                             tab == 0 -> "Spool"
                             tab == 1 -> "Library"
@@ -502,8 +527,19 @@ fun Screen(vm: MainViewModel) {
                         }
                     )
                 },
+                actions = {
+                    if (selecting) {
+                        TextButton(onClick = { LibSel.action = 1 }, enabled = !LibSel.busy) { Text("Rename") }
+                        if (LibSel.ids.size >= 2) TextButton(onClick = { LibSel.action = 2 }, enabled = !LibSel.busy) { Text("Merge") }
+                        IconButton(onClick = { LibSel.action = 3 }, enabled = !LibSel.busy) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete")
+                        }
+                    }
+                },
                 navigationIcon = {
-                    if (history) IconButton(onClick = { history = false }) {
+                    if (selecting) IconButton(onClick = { LibSel.ids.clear() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                    } else if (history) IconButton(onClick = { history = false }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
@@ -618,7 +654,10 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     LaunchedEffect(sourceKey) { sourceKey?.let { s.loadFor(ctx, it) } }
     val splitName = listOf("Auto split", "Songs only", "Every ${s.chunkMinutes.toInt()} min", "No split")[s.splitMode]
 
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val canGo = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null || s.queue.isNotEmpty())
+    val showGo = !s.busy && !y.busy && !(s.review && y.files.isNotEmpty())
+    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!vm.yotoLoggedIn) NeedYoto(goToSettings)
 
         Section("What to put on Yoto") {
@@ -772,37 +811,31 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             s.busy -> SpoolProgress { SpoolService.cancel(ctx) }
             y.busy -> SpoolProgress { YotoService.cancel(ctx) }
             s.review && y.files.isNotEmpty() -> ReviewBlock()
-            else -> Button(
-                onClick = { SpoolService.start(ctx) },
-                enabled = vm.yotoLoggedIn && (s.link.isNotBlank() || s.fileUri != null || s.queue.isNotEmpty()),
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) {
-                Text(
-                    "Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
+            else -> {}
         }
 
         s.message?.let {
             Text(it, color = MaterialTheme.colorScheme.error)
             CopyReportButton()
         }
-        if (!working) y.message?.let {
-            Card(
-                Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (y.success) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.errorContainer
-                )
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(it)
-                    if (y.success) TextButton(onClick = goToLibrary) { Text("View in Library") }
-                }
+        if (!working && !y.success) y.message?.let {
+            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                Text(it, Modifier.padding(16.dp))
             }
         }
         Spacer(Modifier.height(8.dp))
+    }
+    if (showGo) Button(
+        onClick = { SpoolService.start(ctx) },
+        enabled = canGo,
+        modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
+    ) {
+        Text(
+            "Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
+            style = MaterialTheme.typography.titleMedium
+        )
+    }
+    Spacer(Modifier.height(8.dp))
     }
 }
 
