@@ -330,7 +330,12 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
     val selected = LibSel.ids
     var showRename by remember { mutableStateOf(false) }
     var showMerge by remember { mutableStateOf(false) }
+    var showLabels by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(0) }  // 0 newest, 1 largest, 2 longest, 3 A to Z
+    if (showLabels) {
+        val src = lib.playlists.filter { it.cardId in selected }.map { LabelSource(it.title, it.coverUrl) }
+        LabelDialog(src) { showLabels = false }
+    }
     fun deleteWithUndo() {
         val ids = selected.toList()
         if (ids.isEmpty()) return
@@ -364,6 +369,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             1 -> showRename = true
             2 -> showMerge = true
             3 -> deleteWithUndo()
+            4 -> showLabels = true
         }
         LibSel.action = 0
     }
@@ -638,7 +644,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
         }
     }
 
-    if (showLabel) LabelDialog(title, coverUrl) { showLabel = false }
+    if (showLabel) LabelDialog(listOf(LabelSource(title, coverUrl))) { showLabel = false }
     if (askAutoIcons) {
         AlertDialog(
             onDismissRequest = { askAutoIcons = false },

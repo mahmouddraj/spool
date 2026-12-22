@@ -548,8 +548,15 @@ fun Screen(vm: MainViewModel) {
                 },
                 actions = {
                     if (selecting) {
-                        TextButton(onClick = { LibSel.action = 1 }, enabled = !LibSel.busy) { Text("Rename") }
-                        if (LibSel.ids.size >= 2) TextButton(onClick = { LibSel.action = 2 }, enabled = !LibSel.busy) { Text("Merge") }
+                        var more by remember { mutableStateOf(false) }
+                        Box {
+                            TextButton(onClick = { more = true }, enabled = !LibSel.busy) { Text("More") }
+                            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { more = false; LibSel.action = 1 })
+                                if (LibSel.ids.size >= 2) DropdownMenuItem(text = { Text("Merge") }, onClick = { more = false; LibSel.action = 2 })
+                                DropdownMenuItem(text = { Text("Make labels") }, onClick = { more = false; LibSel.action = 4 })
+                            }
+                        }
                         IconButton(onClick = { LibSel.action = 3 }, enabled = !LibSel.busy) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete")
                         }
