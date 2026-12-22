@@ -584,6 +584,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var coverMenu by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var askAutoIcons by remember { mutableStateOf(false) }
+    var showLabel by remember { mutableStateOf(false) }
     val player = remember { TrackPlayer(ctx) }
     DisposableEffect(Unit) { onDispose { player.stop() } }
     fun play(t: YotoTrackRow) {
@@ -637,6 +638,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
         }
     }
 
+    if (showLabel) LabelDialog(title, coverUrl) { showLabel = false }
     if (askAutoIcons) {
         AlertDialog(
             onDismissRequest = { askAutoIcons = false },
@@ -850,6 +852,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                         onClick = { askAutoIcons = true },
                         enabled = !working && !tracks.isNullOrEmpty()
                     ) { Text("Auto icons") }
+                    TextButton(onClick = { showLabel = true }) { Text("Make label") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
