@@ -1,7 +1,9 @@
 package com.spool.app
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,6 +28,40 @@ class DiscoverEntry(
 )
 
 class Shelf(val title: String, val entries: List<DiscoverEntry>)
+
+internal fun DiscoverEntry.toJson(): org.json.JSONObject = org.json.JSONObject()
+    .put("title", title).put("note", note).put("ref", ref).put("source", source)
+    .put("kind", kind).put("image", image ?: "").put("description", description)
+
+internal fun entryFrom(o: org.json.JSONObject) = DiscoverEntry(
+    o.optString("title"), o.optString("note"), o.optString("ref"), o.optString("source"),
+    o.optString("kind", "link"), o.optString("image").ifBlank { null }, o.optString("description")
+)
+
+/** Things the person hearted, kept on the phone. */
+object Saved {
+    val items = mutableStateListOf<DiscoverEntry>()
+    private var loaded = false
+
+    fun load(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        runCatching {
+            val arr = org.json.JSONArray(ctx.getSharedPreferences("prefs", 0).getString("saved_discover", "[]"))
+            for (i in 0 until arr.length()) items.add(entryFrom(arr.getJSONObject(i)))
+        }
+    }
+
+    fun has(ref: String) = items.any { it.ref == ref }
+
+    fun toggle(ctx: Context, e: DiscoverEntry) {
+        val i = items.indexOfFirst { it.ref == e.ref }
+        if (i >= 0) items.removeAt(i) else items.add(0, e)
+        val arr = org.json.JSONArray()
+        items.forEach { arr.put(it.toJson()) }
+        ctx.getSharedPreferences("prefs", 0).edit().putString("saved_discover", arr.toString()).apply()
+    }
+}
 
 /**
  * Discover: shelves of whole playlists (audiobooks, old radio, podcasts) built live from free sources:
@@ -55,6 +91,17 @@ object Discover {
         loaded = true
         loading = true
         error = null
+        val cache = java.io.File(ctx.filesDir, "discover-cache.json")
+        if (shelves.isEmpty() && cache.isFile) runCatching {
+            // Show the last shelves straight away while fresh ones load
+            val arr = org.json.JSONArray(cache.readText())
+            val old = (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                val es = o.getJSONArray("entries")
+                Shelf(o.getString("title"), (0 until es.length()).map { j -> entryFrom(es.getJSONObject(j)) })
+            }
+            shelves.addAll(old)
+        }
         withContext(Dispatchers.IO) {
             val results = coroutineScope {
                 BUILT_IN.map { (title, q, mode) ->
@@ -68,9 +115,18 @@ object Discover {
                 }.map { it.await() }
             }
             withContext(Dispatchers.Main) {
-                shelves.clear()
-                shelves.addAll(results.filter { it.entries.isNotEmpty() })
-                if (shelves.isEmpty()) error = "Couldn't load anything. Check your connection and pull Refresh."
+                val fresh = results.filter { it.entries.isNotEmpty() }
+                if (fresh.isNotEmpty()) {
+                    shelves.clear()
+                    shelves.addAll(fresh)
+                    runCatching {
+                        val arr = org.json.JSONArray()
+                        fresh.forEach { sh ->
+                            arr.put(org.json.JSONObject().put("title", sh.title).put("entries", org.json.JSONArray().also { a -> sh.entries.forEach { en -> a.put(en.toJson()) } }))
+                        }
+                        cache.writeText(arr.toString())
+                    }
+                } else if (shelves.isEmpty()) error = "Couldn't load anything. Check your connection and tap Refresh."
             }
         }
         loading = false
@@ -83,7 +139,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
     val scope = rememberCoroutineScope()
     var showSearch by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<DiscoverEntry?>(null) }
-    LaunchedEffect(Unit) { Discover.load(ctx) }
+    LaunchedEffect(Unit) { Saved.load(ctx); Discover.load(ctx) }
 
     if (showSearch) SearchDialog(
         onLink = { SpoolState.link = it; SpoolState.fileUri = null; goToSpool() },
@@ -121,9 +177,11 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                 }
             }
         }
-        if (Discover.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (Discover.loading && Discover.shelves.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
         Discover.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
+        if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList())) { e -> picked = e }
         Discover.shelves.forEach { ShelfRow(it) { e -> picked = e } }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -134,6 +192,23 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         }
         Hint("Shelves only list children's audio from LibriVox, the Internet Archive and Apple's Kids & Family podcasts. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun SkeletonShelf() {
+    val grey = MaterialTheme.colorScheme.surfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.width(140.dp).height(18.dp).background(grey, RoundedCornerShape(6.dp)))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            repeat(3) {
+                Column(Modifier.width(164.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(140.dp).background(grey, RoundedCornerShape(8.dp)))
+                    Box(Modifier.fillMaxWidth(0.9f).height(12.dp).background(grey, RoundedCornerShape(4.dp)))
+                    Box(Modifier.fillMaxWidth(0.6f).height(12.dp).background(grey, RoundedCornerShape(4.dp)))
+                }
+            }
+        }
     }
 }
 
@@ -174,6 +249,9 @@ internal fun DetailDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val chosen = remember { mutableStateListOf<Int>() }
     val isFeed = kind == "feed"
+    val player = remember { TrackPlayer(ctx) }
+    DisposableEffect(Unit) { onDispose { player.stop() } }
+    Saved.load(ctx)
     LaunchedEffect(ref) {
         loading = true
         error = null
@@ -213,6 +291,9 @@ internal fun DetailDialog(
                         Text(source, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 4)
                         if (note.isNotBlank()) Hint(note)
+                        TextButton(onClick = {
+                            Saved.toggle(ctx, DiscoverEntry(title, note, ref, source, kind, image, item?.description?.ifBlank { null } ?: extra))
+                        }) { Text(if (Saved.has(ref)) "♥ Saved" else "♡ Save for later") }
                     }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -241,8 +322,13 @@ internal fun DetailDialog(
                                 else Text("${i + 1}.", Modifier.width(32.dp), style = MaterialTheme.typography.bodySmall)
                                 Text(t.title, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                                 if (!isFeed && t.seconds > 0) Text(len(t.seconds), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = { player.toggleUrl(t.url, t.url) }) { Text(if (player.playingKey == t.url) "■" else "▶") }
                             }
                         }
+                    }
+                    val directUrl = WebAudio.direct(ref)
+                    if (cur == null && directUrl != null && !loading) OutlinedButton(onClick = { player.toggleUrl(directUrl, directUrl) }) {
+                        Text(if (player.playingKey == directUrl) "■ Stop preview" else "▶ Preview")
                     }
                     if ((cur == null || cur.description.isBlank()) && !loading) {
                         val text = extra.ifBlank { "" }
@@ -263,8 +349,12 @@ internal fun DetailDialog(
                         onClick = {
                             if (isFeed && loaded != null) {
                                 val pick = chosen.sortedDescending().map { loaded.files[it] } // oldest first
-                                onItem(loaded.title, WebAudio.Item(loaded.title, pick, loaded.cover))
-                            } else onLink(ref)
+                                if (image != null) SpoolState.coverHints["🎙 ${loaded.title}"] = image
+                                onItem(loaded.title, WebAudio.Item(loaded.title, pick, image ?: loaded.cover))
+                            } else {
+                                if (image != null && !Regex("youtube\\.com|youtu\\.be").containsMatchIn(ref)) SpoolState.coverHints[ref] = image
+                                onLink(ref)
+                            }
                         }
                     ) { Text(if (isFeed) "Add ${chosen.size} episode(s) to Spool" else "Add to Spool") }
                 }

@@ -51,6 +51,7 @@ object SpoolState {
     // Links waiting their turn, processed one after another
     val queue = mutableStateListOf<String>()
     val failed = mutableStateListOf<String>()   // links whose last run failed, offered for retry
+    val coverHints = HashMap<String, String>()      // link -> cover picture chosen in Discover
     val webPicks = HashMap<String, WebAudio.Item>() // podcast episodes or web audio chosen in search
     val picks = HashMap<String, PlaylistInfo>() // search results waiting to be spooled, keyed by their link text
     var cleanTitles by mutableStateOf(true)    // tidy "(Official Video)" and similar from titles
@@ -363,12 +364,21 @@ class SpoolService : Service() {
         try {
             if (!Yoto.isLoggedIn(this)) error("Log in to Yoto first (Yoto tab)")
             if (y.busy) error("A Yoto upload is already running")
-            val work = File(cacheDir, "spool").apply { deleteRecursively(); mkdirs() }
+            // Same links as an interrupted run (within a day): keep what was already downloaded and carry on
+            val work = File(cacheDir, "spool")
+            val runKey = (s.fileUri?.toString() ?: (s.link.trim() + "|" + (if (s.combine) s.queue.joinToString("|") else ""))).hashCode().toString()
+            val keyFile = File(work, ".key")
+            val resumable = keyFile.isFile && keyFile.readText() == runKey &&
+                System.currentTimeMillis() - keyFile.lastModified() < 24L * 60 * 60 * 1000
+            if (!resumable) work.deleteRecursively()
+            work.mkdirs()
+            keyFile.writeText(runKey)
 
             val files = ArrayList<YotoFile>()
             var autoTitle = ""
             var artFrom: Uri? = null
             var coverUrl: String? = null
+            var firstLink: String? = null
 
             val local = s.fileUri
             if (local != null) {
@@ -377,6 +387,7 @@ class SpoolService : Service() {
                 files.addAll(splitOne(local, autoTitle, work, cancelled))
             } else {
                 val first = s.link.trim()
+                firstLink = first
                 if (first.isEmpty()) error("Paste a link or choose a file first")
                 // "One playlist" mode folds every queued link into this run
                 val links = arrayListOf(first)
@@ -396,14 +407,25 @@ class SpoolService : Service() {
                     val archive = if (pick != null || web != null || yt != null) null else WebAudio.archiveId(link)
                     val direct = if (pick != null || web != null || yt != null || archive != null) null else WebAudio.direct(link)
                     if (yt != null) {
-                        status("${tag}Downloading audio from YouTube…", -1f, 0)
-                        val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
-                            AudioSource.fetchUrl(applicationContext, yt, true)
+                        val marker = File(dir, "yt.done")
+                        val moved: File
+                        val described: List<EmbeddedChapter>
+                        if (marker.isFile && File(dir, marker.readText()).isFile) {
+                            moved = File(dir, marker.readText())
+                            described = AudioSource.readChapters(moved)
+                        } else {
+                            status("${tag}Downloading audio from YouTube…", -1f, 0)
+                            val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }) {
+                                AudioSource.fetchUrl(applicationContext, yt, true)
+                            }
+                            described = AudioSource.readChapters(f)
+                            moved = File(dir, f.name)
+                            f.copyTo(moved, overwrite = true)
+                            f.parentFile?.listFiles()?.firstOrNull { it.name.endsWith(".info.json") }
+                                ?.copyTo(File(dir, "yt.info.json"), overwrite = true)
+                            f.parentFile?.deleteRecursively()
+                            marker.writeText(moved.name)
                         }
-                        val described = AudioSource.readChapters(f)
-                        val moved = File(dir, f.name)
-                        f.copyTo(moved, overwrite = true)
-                        f.parentFile?.deleteRecursively()
                         if (n == 0) {
                             autoTitle = moved.nameWithoutExtension
                             artFrom = Uri.fromFile(moved)
@@ -420,29 +442,44 @@ class SpoolService : Service() {
                         if (item.files.size == 1) {
                             val t = item.files[0]
                             val dest = File(dir, "download.${t.ext}")
-                            status("${tag}Downloading ${item.title}…", -1f, 0)
-                            Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                            val done = File(dir, "download.done")
+                            if (!(done.isFile && dest.isFile)) {
+                                status("${tag}Downloading ${item.title}…", -1f, 0)
+                                Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                                done.writeText("1")
+                            }
                             files.addAll(splitOne(Uri.fromFile(dest), item.title, dir, cancelled))
                         } else {
                             for ((i, t) in item.files.withIndex()) {
                                 if (cancelled()) throw CancellationException("cancelled")
                                 status("${tag}Downloading ${i + 1}/${item.files.size}: ${t.title}", i / item.files.size.toFloat(), 0)
                                 val dest = File(dir, "%03d.%s".format(i + 1, t.ext))
-                                Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                                val done = File(dir, dest.name + ".done")
+                                if (!(done.isFile && dest.isFile)) {
+                                    Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                                    done.writeText("1")
+                                }
                                 files.add(YotoFile(t.title, Uri.fromFile(dest)))
                             }
                         }
                         if (n == 0 && files.size > before) artFrom = files[before].uri
                     } else if (direct != null) {
-                        status("${tag}Downloading the audio file…", -1f, 0)
-                        val name = runCatching { java.net.URLDecoder.decode(direct.substringBefore('?').substringAfterLast('/'), "UTF-8") }
-                            .getOrDefault("audio.mp3")
-                        var dest = File(dir, safe(name))
-                        val suggested = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(direct, dest, cancelled) }
-                        // Share links have no file name: use the server's, or fall back to .mp3 so the type is known
-                        val goodName = suggested?.takeIf { it.substringAfterLast('.', "").lowercase() in WebAudio.AUDIO_EXT }
-                        val renamed = File(dir, safe(goodName ?: if (dest.extension.lowercase() in WebAudio.AUDIO_EXT) dest.name else dest.name + ".mp3"))
-                        if (renamed != dest && dest.renameTo(renamed)) dest = renamed
+                        val marker = File(dir, "direct.done")
+                        var dest: File
+                        if (marker.isFile && File(dir, marker.readText()).isFile) {
+                            dest = File(dir, marker.readText())
+                        } else {
+                            status("${tag}Downloading the audio file…", -1f, 0)
+                            val name = runCatching { java.net.URLDecoder.decode(direct.substringBefore('?').substringAfterLast('/'), "UTF-8") }
+                                .getOrDefault("audio.mp3")
+                            dest = File(dir, safe(name))
+                            val suggested = Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(direct, dest, cancelled) }
+                            // Share links have no file name: use the server's, or fall back to .mp3 so the type is known
+                            val goodName = suggested?.takeIf { it.substringAfterLast('.', "").lowercase() in WebAudio.AUDIO_EXT }
+                            val renamed = File(dir, safe(goodName ?: if (dest.extension.lowercase() in WebAudio.AUDIO_EXT) dest.name else dest.name + ".mp3"))
+                            if (renamed != dest && dest.renameTo(renamed)) dest = renamed
+                            marker.writeText(dest.name)
+                        }
                         if (n == 0) {
                             autoTitle = dest.nameWithoutExtension
                             artFrom = Uri.fromFile(dest)
@@ -457,11 +494,19 @@ class SpoolService : Service() {
                             if (cancelled()) throw CancellationException("cancelled")
                             status("${tag}Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
                             try {
+                                val prefix = "%02d - ".format(i + 1)
+                                val have = dir.listFiles()?.firstOrNull { it.name.startsWith(prefix) && !it.name.endsWith(".part") }
+                                if (have != null) {
+                                    files.add(YotoFile(t.title, Uri.fromFile(have)))
+                                    continue
+                                }
                                 val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }, tries = 2) {
                                     AudioSource.fetch(applicationContext, t, true)
                                 }
                                 val dest = File(dir, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
-                                f.copyTo(dest, overwrite = true)
+                                val part = File(dir, dest.name + ".part")
+                                f.copyTo(part, overwrite = true)
+                                part.renameTo(dest)
                                 f.parentFile?.deleteRecursively()
                                 files.add(YotoFile(t.title, Uri.fromFile(dest)))
                             } catch (e: CancellationException) {
@@ -488,7 +533,11 @@ class SpoolService : Service() {
             y.clearCover()
             if (y.target == null) {
                 y.title = s.title.trim().ifBlank { autoTitle.ifBlank { "My playlist" } }
-                artFrom?.let { u ->
+                // The picture the person saw in Discover wins over art inside the file
+                firstLink?.let { s.coverHints[it] }?.let { u ->
+                    runCatching { WebAudio.bytes(u) }.getOrNull()?.let { runCatching { y.setCover(it, "image/jpeg") } }
+                }
+                if (y.coverBytes == null) artFrom?.let { u ->
                     ImageCache.embeddedArt(applicationContext, u)?.let { runCatching { y.setCover(it, "image/jpeg") } }
                 }
                 if (y.coverBytes == null) coverUrl?.let { u ->
@@ -505,6 +554,7 @@ class SpoolService : Service() {
                 // Stop here so the tracks can be renamed, reordered or removed
                 s.review = true
                 s.reviewOffset = offset
+                keyFile.delete()
                 finalText = "${files.size} tracks are ready to check"
             } else {
                 // Hand over to the uploader, which keeps going on its own
@@ -512,6 +562,7 @@ class SpoolService : Service() {
                 y.status = "Starting upload…"
                 y.progress = 0f
                 s.chain = true
+                keyFile.delete()
                 YotoService.upload(applicationContext)
                 handedOff = true
                 finalText = "Uploading ${files.size} tracks to Yoto…"

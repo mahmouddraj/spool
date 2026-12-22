@@ -835,6 +835,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 s.failed.forEach { l ->
                     Text(l.removePrefix("https://").removePrefix("www."), maxLines = 1, style = MaterialTheme.typography.bodySmall)
                 }
+                Hint("Parts that already downloaded are kept, so Retry carries on where it stopped.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         s.queue.addAll(0, s.failed.toList())
