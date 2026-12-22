@@ -29,7 +29,7 @@ import java.net.URLEncoder
 
 /** Finds things to spool without leaving the app. Every hit says which service it came from. */
 object Search {
-    class Hit(val title: String, val subtitle: String, val ref: String, val source: String, val kind: String = "link")
+    class Hit(val title: String, val subtitle: String, val ref: String, val source: String, val kind: String = "link", val image: String? = null)
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
@@ -68,7 +68,7 @@ object Search {
                     "oldtimeradio" in cols -> "Old-time radio (Internet Archive)"
                     else -> "Internet Archive"
                 }
-                if (seen.add(link)) out.add(Hit(d.optString("title").ifBlank { d.optString("identifier") }, creator, link, source))
+                if (seen.add(link)) out.add(Hit(d.optString("title").ifBlank { d.optString("identifier") }, creator, link, source, "link", "https://archive.org/services/img/${d.optString("identifier")}"))
             }
         }
 
@@ -114,7 +114,7 @@ object Search {
             else Hit(
                 o.optString("collectionName"),
                 listOf(o.optString("artistName"), "${o.optInt("trackCount")} episodes").filter { s -> s.isNotBlank() }.joinToString(" · "),
-                feed, "Podcast", "feed"
+                feed, "Podcast", "feed", o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100") }.ifBlank { null }
             )
         }
     }

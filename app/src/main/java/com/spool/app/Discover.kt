@@ -1,8 +1,6 @@
 package com.spool.app
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,23 +18,20 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Request
-import org.json.JSONObject
-import java.io.File
 
 /** One thing on a shelf. kind "feed" is a podcast feed, anything else is a link Spool already understands. */
-class DiscoverEntry(val title: String, val note: String, val ref: String, val source: String, val kind: String = "link")
+class DiscoverEntry(
+    val title: String, val note: String, val ref: String, val source: String,
+    val kind: String = "link", val image: String? = null
+)
 
 class Shelf(val title: String, val entries: List<DiscoverEntry>)
 
 /**
- * Discover: shelves built live from free, legal sources (LibriVox, Internet Archive, Wikimedia Commons,
- * Openverse, Apple's podcast directory), plus a community list kept in the Spool repo.
+ * Discover: shelves of whole playlists (audiobooks, old radio, podcasts) built live from free sources:
+ * LibriVox, the Internet Archive and Apple's podcast directory. Each card has cover art.
  */
 object Discover {
-    const val COMMUNITY_URL = "https://raw.githubusercontent.com/mahmouddraj/spool/main/discover.json"
-    const val CONTRIBUTE_URL = "https://github.com/mahmouddraj/spool/blob/main/COMMUNITY.md"
-
     /** title, search text, 0 free audio / 1 podcasts */
     private val BUILT_IN = listOf(
         Triple("Bedtime stories", "bedtime stories children", 0),
@@ -48,7 +43,6 @@ object Discover {
     )
 
     val shelves = mutableStateListOf<Shelf>()
-    var community by mutableStateOf<Shelf?>(null)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     private var loaded = false
@@ -60,61 +54,25 @@ object Discover {
         loading = true
         error = null
         withContext(Dispatchers.IO) {
-            community = runCatching { fetchCommunity(ctx) }.getOrNull()
             val results = coroutineScope {
                 BUILT_IN.map { (title, q, mode) ->
                     async {
+                        // Only whole playlists: audiobooks and shows with many parts, never a single clip
                         val hits = runCatching {
-                            if (mode == 1) Search.podcasts(q) else Search.freeAudio(q)
+                            if (mode == 1) Search.podcasts(q)
+                            else Search.freeAudio(q).filter { it.source != "Wikimedia Commons" && it.source != "Openverse" }
                         }.getOrDefault(emptyList())
-                        Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind) })
+                        Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image) })
                     }
                 }.map { it.await() }
             }
             withContext(Dispatchers.Main) {
                 shelves.clear()
                 shelves.addAll(results.filter { it.entries.isNotEmpty() })
-                if (shelves.isEmpty() && community == null) error = "Couldn't load anything. Check your connection and pull Refresh."
+                if (shelves.isEmpty()) error = "Couldn't load anything. Check your connection and pull Refresh."
             }
         }
         loading = false
-    }
-
-    /** The community list. Falls back to the last copy saved on the phone when offline. */
-    private fun fetchCommunity(ctx: Context): Shelf? {
-        val cache = File(ctx.filesDir, "discover-community.json")
-        val text = runCatching {
-            httpClient.newCall(Request.Builder().url(COMMUNITY_URL).header("User-Agent", "Spool").build()).execute().use {
-                if (!it.isSuccessful) error("HTTP ${it.code}")
-                it.body!!.string().also { body -> cache.writeText(body) }
-            }
-        }.getOrElse { if (cache.exists()) cache.readText() else return null }
-        return parseCommunity(text)
-    }
-
-    /**
-     * Entries need a title, an https link and a licence line. Anything else is ignored, since the list is
-     * written by other people. Links only ever fill the link box, so nothing runs until the person taps Spool it.
-     */
-    internal fun parseCommunity(text: String): Shelf? {
-        val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
-        val shelves = root.optJSONArray("shelves") ?: return null
-        val out = ArrayList<DiscoverEntry>()
-        for (i in 0 until shelves.length()) {
-            val shelf = shelves.optJSONObject(i) ?: continue
-            val entries = shelf.optJSONArray("entries") ?: continue
-            for (j in 0 until entries.length()) {
-                val e = entries.optJSONObject(j) ?: continue
-                val title = e.optString("title").trim()
-                val link = e.optString("link").trim()
-                val license = e.optString("license").trim()
-                if (title.isEmpty() || license.isEmpty() || !link.startsWith("https://")) continue
-                val kind = if (e.optString("kind") == "feed") "feed" else "link"
-                val note = listOf(e.optString("note").trim(), license).filter { it.isNotEmpty() }.joinToString(" · ")
-                out.add(DiscoverEntry(title.take(120), note.take(200), link, shelf.optString("title").ifBlank { "Community" }, kind))
-            }
-        }
-        return if (out.isEmpty()) null else Shelf("Community picks", out)
     }
 }
 
@@ -172,7 +130,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                         SpoolState.fileUri = null
                         goToSpool()
                     }
-                }) { Text(if (e.kind == "feed") "Pick episodes" else "Use in Spool") }
+                }) { Text(if (e.kind == "feed") "Pick episodes" else "Make a playlist") }
             },
             dismissButton = { TextButton(onClick = { picked = null }) { Text("Cancel") } }
         )
@@ -190,7 +148,6 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         if (Discover.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Discover.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
-        Discover.community?.let { ShelfRow(it) { e -> picked = e } }
         Discover.shelves.forEach { ShelfRow(it) { e -> picked = e } }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -198,13 +155,8 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                 onClick = { scope.launch { Discover.load(ctx, force = true) } },
                 enabled = !Discover.loading
             ) { Text(if (Discover.loading) "Loading…" else "Refresh") }
-            OutlinedButton(onClick = {
-                ctx.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(Discover.CONTRIBUTE_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }) { Text("Suggest an item") }
         }
-        Hint("Shelves come from LibriVox, the Internet Archive, Wikimedia Commons, Openverse and Apple's podcast directory, plus a list kept by the Spool community. Please only add audio you're allowed to use.")
+        Hint("Shelves come from LibriVox, the Internet Archive and Apple's podcast directory. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -215,8 +167,9 @@ private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
         Text(shelf.title, style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shelf.entries) { e ->
-                OutlinedCard(Modifier.width(170.dp).clickable { onPick(e) }) {
+                OutlinedCard(Modifier.width(164.dp).clickable { onPick(e) }) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { RemoteImage(e.image, 140.dp) }
                         Text(e.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                         Text(e.title, style = MaterialTheme.typography.titleSmall, maxLines = 3)
                         if (e.note.isNotBlank()) Text(
