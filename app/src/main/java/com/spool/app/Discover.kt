@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -59,9 +61,9 @@ object Discover {
         error = null
         withContext(Dispatchers.IO) {
             community = runCatching { fetchCommunity(ctx) }.getOrNull()
-            val results = kotlinx.coroutines.coroutineScope {
+            val results = coroutineScope {
                 BUILT_IN.map { (title, q, mode) ->
-                    kotlinx.coroutines.async {
+                    async {
                         val hits = runCatching {
                             if (mode == 1) Search.podcasts(q) else Search.freeAudio(q)
                         }.getOrDefault(emptyList())
