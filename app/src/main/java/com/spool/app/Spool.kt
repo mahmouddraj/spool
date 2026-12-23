@@ -590,7 +590,7 @@ class SpoolService : Service() {
                     .setContentTitle("Spool")
                     .setContentText(finalText)
                     .setAutoCancel(true)
-                    .setContentIntent(openApp())
+                    .setContentIntent(openApp(1))
                     .build()
             )
         }
@@ -729,10 +729,10 @@ class SpoolService : Service() {
         }
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0,
-        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        PendingIntent.FLAG_IMMUTABLE
+    private fun openApp(tab: Int = -1): PendingIntent = PendingIntent.getActivity(
+        this, if (tab < 0) 0 else 10 + tab,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).also { if (tab >= 0) it.putExtra("open_tab", tab) },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
     private fun notification(text: String): Notification {

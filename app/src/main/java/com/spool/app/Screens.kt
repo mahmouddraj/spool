@@ -129,6 +129,21 @@ fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) 
     }
 }
 
+/** A one-time tip. Shows until the person taps Got it. */
+@Composable
+internal fun Tip(key: String, text: String) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("tips", 0) }
+    var seen by remember { mutableStateOf(prefs.getBoolean(key, false)) }
+    if (seen) return
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Row(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            TextButton(onClick = { prefs.edit().putBoolean(key, true).apply(); seen = true }) { Text("Got it") }
+        }
+    }
+}
+
 @Composable
 internal fun Hint(text: String) =
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -561,6 +576,10 @@ private fun MainShell(vm: MainViewModel) {
         }
     }
     BackHandler(enabled = history) { history = false }
+    LaunchedEffect(vm.pendingTab) {
+        if (vm.pendingTab in 0..4) { tab = vm.pendingTab; history = false }
+        vm.pendingTab = -1
+    }
     LaunchedEffect(tab) { LibSel.ids.clear() }
     val snackbar = Snack.host
     val y = YotoState
@@ -767,7 +786,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (!vm.yotoLoggedIn) NeedYoto(goToSettings)
 
-        Section("What to put on Yoto") {
+        Section("Step 1 · What to put on Yoto") {
             OutlinedTextField(
                 value = s.link,
                 onValueChange = { s.link = it; if (it.isNotBlank()) s.fileUri = null },
@@ -790,6 +809,21 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                     it, style = MaterialTheme.typography.labelLarge,
                     color = if (it.startsWith("That")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                 )
+            }
+            var preview by remember { mutableStateOf<LinkPreview.Preview?>(null) }
+            LaunchedEffect(s.link, s.fileUri) {
+                preview = null
+                val l = s.link.trim()
+                if (s.fileUri == null && l.startsWith("http")) {
+                    kotlinx.coroutines.delay(500)
+                    preview = withContext(Dispatchers.IO) { runCatching { LinkPreview.fetch(l) }.getOrNull() }
+                }
+            }
+            preview?.let { pv ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RemoteImage(pv.thumb, 56.dp)
+                    Text(pv.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                }
             }
             if (s.fileUri == null && s.link.isNotBlank() && sourceKey != null) {
                 OutlinedButton(
@@ -826,6 +860,8 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         }
 
         val destination = y.target?.let { "Add to ${it.title}" } ?: "New playlist"
+        Text("Step 2 · Where it goes", style = MaterialTheme.typography.labelLarge)
+        Tip("spool_options", "Tap the card below to choose a playlist, how to split the audio, and other options.")
         OutlinedCard(Modifier.fillMaxWidth().clickable(enabled = !working) { showOptions = true }) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -955,13 +991,17 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         }
         Spacer(Modifier.height(8.dp))
     }
+    if (showGo && !canGo) Hint(
+        if (!vm.yotoLoggedIn) "Connect your Yoto account in Settings to continue."
+        else "Paste a link or choose audio files to continue."
+    )
     if (showGo) Button(
         onClick = { SpoolService.start(ctx) },
         enabled = canGo,
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
     ) {
         Text(
-            "Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
+            "Step 3 · Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
             style = MaterialTheme.typography.titleMedium
         )
     }

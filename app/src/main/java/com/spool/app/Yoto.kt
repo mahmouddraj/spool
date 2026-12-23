@@ -374,6 +374,57 @@ object Yoto {
         return postContent(ctx, body).optJSONObject("card")?.optString("cardId")
     }
 
+    private fun mediaOf(chapters: List<JSONObject>): Pair<Double, Long> {
+        var d = 0.0
+        var sz = 0L
+        for (c in chapters) {
+            val tracks = c.optJSONArray("tracks") ?: continue
+            for (j in 0 until tracks.length()) {
+                val t = tracks.getJSONObject(j)
+                d += t.optDouble("duration", 0.0)
+                sz += t.optLong("fileSize", 0L)
+            }
+        }
+        return d to sz
+    }
+
+    private fun setMedia(metadata: JSONObject, chapters: List<JSONObject>) {
+        val (d, sz) = mediaOf(chapters)
+        if (d <= 0.0 || sz <= 0L) return
+        val m = metadata.optJSONObject("media") ?: JSONObject().also { metadata.put("media", it) }
+        m.put("duration", d).put("fileSize", sz).put("readableFileSize", Math.round(sz / 1048576.0 * 10) / 10.0)
+    }
+
+    /** Moves the second half of a playlist's tracks into a new playlist. Returns the new card's id. */
+    fun splitCard(ctx: Context, cardId: String, newTitle: String): String? {
+        val card = send(ctx, Request.Builder().url("$API/content/$cardId")).getJSONObject("card")
+        val content = card.getJSONObject("content")
+        val all = chapterList(content)
+        if (all.size < 2) error("A playlist needs at least two tracks to split")
+        val mid = (all.size + 1) / 2
+        val second = all.subList(mid, all.size).map { JSONObject(it.toString()) }.toMutableList()
+        second.forEachIndexed { i, c -> c.put("key", "%02d".format(i + 1)) }
+        renumber(second)
+        val md = JSONObject()
+        card.optJSONObject("metadata")?.optJSONObject("cover")?.let { md.put("cover", JSONObject(it.toString())) }
+        setMedia(md, second)
+        val created = postContent(
+            ctx, JSONObject().put("title", newTitle)
+                .put("content", JSONObject().put("chapters", JSONArray(second))).put("metadata", md)
+        ).optJSONObject("card")?.optString("cardId")
+        // only trim the original once the new playlist exists
+        val first = all.subList(0, mid).toMutableList()
+        renumber(first)
+        content.put("chapters", JSONArray(first))
+        card.optJSONObject("metadata")?.let { setMedia(it, first) }
+        val body = JSONObject()
+        for (k in listOf("cardId", "title", "deleted", "createdAt", "updatedAt", "content", "metadata")) {
+            if (card.has(k)) body.put(k, card.get(k))
+        }
+        postContent(ctx, body)
+        return created
+    }
+
     fun deleteCard(ctx: Context, cardId: String) {
         send(ctx, Request.Builder().url("$API/content/$cardId").delete())
     }

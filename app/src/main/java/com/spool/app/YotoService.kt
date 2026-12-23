@@ -153,7 +153,7 @@ class YotoService : Service() {
                 .setContentTitle("Yoto upload")
                 .setContentText(finalText)
                 .setAutoCancel(true)
-                .setContentIntent(openApp())
+                .setContentIntent(openApp(if (y.success) 2 else 1))
                 .build()
         )
         stopSelf()
@@ -166,10 +166,10 @@ class YotoService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0,
-        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        PendingIntent.FLAG_IMMUTABLE
+    private fun openApp(tab: Int = -1): PendingIntent = PendingIntent.getActivity(
+        this, if (tab < 0) 0 else 10 + tab,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).also { if (tab >= 0) it.putExtra("open_tab", tab) },
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
     private fun notification(text: String): Notification {

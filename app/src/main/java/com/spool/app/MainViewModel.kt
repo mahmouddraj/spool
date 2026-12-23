@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** A link shared into Spool from another app: open the Spool tab with it filled in. */
     var pendingSpool by mutableStateOf(false)
+    var pendingTab by mutableStateOf(-1)
 
     fun shared(text: String) {
         SpoolState.link = text

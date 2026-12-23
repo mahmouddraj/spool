@@ -123,6 +123,10 @@ class MainActivity : ComponentActivity() {
                 intent.removeExtra(Intent.EXTRA_TEXT) // don't start again after a rotation
             }
         }
+        if (fresh) intent?.getIntExtra("open_tab", -1)?.takeIf { it >= 0 }?.let {
+            vm.pendingTab = it
+            intent.removeExtra("open_tab")
+        }
         intent?.data?.let {
             if (it.scheme == "spool") {
                 vm.yotoCallback(it)
@@ -399,16 +403,30 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 val ids = selected.toList()
                 val f = findText
                 val r = replaceText
+                val app = ctx.applicationContext
                 scope.launch(Dispatchers.IO) {
                     var failed = 0
+                    val renamed = mutableListOf<Pair<String, String>>()
                     ids.forEach { id ->
                         val p = lib.playlists.firstOrNull { it.cardId == id } ?: return@forEach
                         val t = if (f.isBlank()) r + p.title else p.title.replace(f, r, ignoreCase = true)
-                        if (t != p.title && t.isNotBlank()) runCatching { Yoto.renameCard(ctx, id, t) }.onFailure { failed++ }
+                        if (t != p.title && t.isNotBlank()) {
+                            runCatching { Yoto.renameCard(ctx, id, t) }.onSuccess { renamed.add(id to p.title) }.onFailure { failed++ }
+                        }
                     }
                     selected.clear()
                     if (failed > 0) lib.error = "$failed couldn't be renamed"
                     refresh()
+                    if (renamed.isNotEmpty()) Snack.scope.launch {
+                        val res = Snack.host.showSnackbar(
+                            if (renamed.size == 1) "Playlist renamed" else "${renamed.size} playlists renamed",
+                            actionLabel = "Undo", duration = SnackbarDuration.Long
+                        )
+                        if (res == SnackbarResult.ActionPerformed) withContext(Dispatchers.IO) {
+                            renamed.forEach { (id, old) -> runCatching { Yoto.renameCard(app, id, old) } }
+                            runCatching { Yoto.myPlaylists(app) }.getOrNull()?.let { lib.playlists = it }
+                        }
+                    }
                 }
             }) { Text("Rename") }
         },
@@ -428,11 +446,20 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 lib.error = "Merged, that would be over Yoto's limits (100 tracks, 5 hours, 500 MB)."
             } else {
                 deleting = true
+                val app = ctx.applicationContext
                 scope.launch(Dispatchers.IO) {
-                    runCatching { Yoto.mergeCards(ctx, ids, name) }.onFailure { lib.error = "Couldn't merge: ${it.message}" }
+                    val newId = runCatching { Yoto.mergeCards(ctx, ids, name) }
+                        .onFailure { lib.error = "Couldn't merge: ${Friendly.of(it)}" }.getOrNull()
                     selected.clear()
                     deleting = false
                     refresh()
+                    if (newId != null) Snack.scope.launch {
+                        val res = Snack.host.showSnackbar("Merged into \"$name\"", actionLabel = "Undo", duration = SnackbarDuration.Long)
+                        if (res == SnackbarResult.ActionPerformed) withContext(Dispatchers.IO) {
+                            runCatching { Yoto.deleteCard(app, newId) }
+                            runCatching { Yoto.myPlaylists(app) }.getOrNull()?.let { lib.playlists = it }
+                        }
+                    }
                 }
             }
         },
@@ -455,10 +482,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Select ${dupes.values.sumOf { it.size - 1 }} duplicate(s)") }
-            else if (lib.playlists.isNotEmpty()) Text(
-                "Press and hold a playlist to select several.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            else if (lib.playlists.isNotEmpty()) Tip("library_select", "Press and hold a playlist to select several. You can then rename, merge, delete or make labels.")
         }
         lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         val visible = lib.playlists.filter { it.cardId !in Snack.hidden && (query.isBlank() || it.title.contains(query.trim(), ignoreCase = true)) }
@@ -628,6 +652,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var menuFor by remember { mutableStateOf<String?>(null) }
     var askAutoIcons by remember { mutableStateOf(false) }
     var showLabel by remember { mutableStateOf(false) }
+    var askSplit by remember { mutableStateOf(false) }
     val player = remember { TrackPlayer.get(ctx) }
     fun play(t: YotoTrackRow) {
         if (player.playingKey == t.key) { player.stop(); return }
@@ -681,6 +706,18 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     }
 
     if (showLabel) LabelDialog(listOf(LabelSource(title, coverUrl))) { showLabel = false }
+    if (askSplit) AlertDialog(
+        onDismissRequest = { askSplit = false },
+        title = { Text("Split this playlist?") },
+        text = { Text("The second half of the tracks moves into a new playlist called \"$title (part 2)\". Nothing is deleted from Yoto's side other than moving those tracks.") },
+        confirmButton = {
+            TextButton(onClick = {
+                askSplit = false
+                edit(true) { Yoto.splitCard(ctx, p.cardId, "$title (part 2)") }
+            }) { Text("Split") }
+        },
+        dismissButton = { TextButton(onClick = { askSplit = false }) { Text("Cancel") } }
+    )
     if (askAutoIcons) {
         AlertDialog(
             onDismissRequest = { askAutoIcons = false },
@@ -759,6 +796,18 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                     TextButton(onClick = { renamePlaylist = true }, enabled = !working) { Text("Rename") }
                 }
                 if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+                YotoLibrary.info[p.cardId]?.let { inf ->
+                    val frac = maxOf(inf.tracks / 100f, inf.seconds / (5 * 3600f), inf.bytes / (500f * 1024 * 1024)).coerceIn(0f, 1f)
+                    val len = if (inf.seconds >= 3600) "%d:%02d:%02d".format(inf.seconds / 3600, inf.seconds % 3600 / 60, inf.seconds % 60)
+                    else "%d:%02d".format(inf.seconds / 60, inf.seconds % 60)
+                    Text(
+                        "${inf.tracks} tracks · $len · %.0f MB".format(inf.bytes / 1_000_000.0) + if (frac >= 0.9f) " · nearly full" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (frac >= 0.9f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                    if (frac >= 0.75f && inf.tracks >= 2) TextButton(onClick = { askSplit = true }, enabled = !working) { Text("Split into two playlists") }
+                }
                 err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
                 val list = tracks
