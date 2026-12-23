@@ -15,8 +15,8 @@ android {
         // CI passes the run number so every build is newer than the last
         versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
         versionName = "0.${project.findProperty("versionCode") ?: 1}"
-        // Public client ID from Yoto's developer dashboard. Not a secret, but kept out of the source. CI passes it in.
-        buildConfigField("String", "YOTO_CLIENT_ID", "\"" + (System.getenv("YOTO_CLIENT_ID") ?: "").trim() + "\"")
+        // Public client ID from Yoto's developer dashboard (not a secret). CI can override it with YOTO_CLIENT_ID.
+        buildConfigField("String", "YOTO_CLIENT_ID", "\"" + (System.getenv("YOTO_CLIENT_ID")?.takeIf { it.isNotBlank() } ?: "tpc_ri7AtaQL7q7E3kRKWDuq4B").trim() + "\"")
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
