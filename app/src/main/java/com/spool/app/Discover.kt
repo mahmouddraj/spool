@@ -10,6 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -69,6 +73,43 @@ object Saved {
  * Discover: shelves of whole playlists (audiobooks, old radio, podcasts) built live from free sources:
  * LibriVox, the Internet Archive and Apple's podcast directory. Each card has cover art.
  */
+/** "Learn about..." topics: kids-only stories and podcasts for one subject, found on demand. */
+object Learn {
+    val topics = listOf(
+        "🦖 Dinosaurs" to "dinosaurs", "🚀 Space" to "space", "🐾 Animals" to "animals", "🌊 Ocean" to "ocean",
+        "🌳 Nature" to "nature", "🔬 Science" to "science", "🏛 History" to "history", "🔢 Maths" to "math",
+        "🌍 Countries" to "geography", "🗣 Languages" to "languages", "🫀 Body" to "human body",
+        "⛅ Weather" to "weather", "🤖 Robots" to "robots", "🎵 Music" to "music"
+    )
+    var topic by mutableStateOf<String?>(null)
+    var title by mutableStateOf("")
+    val shelves = mutableStateListOf<Shelf>()
+    var loading by mutableStateOf(false)
+    private val cache = HashMap<String, List<Shelf>>()
+
+    fun close() { topic = null; shelves.clear(); loading = false }
+
+    suspend fun open(term: String, label: String) {
+        val t = term.trim()
+        if (t.isEmpty()) return
+        topic = t; title = label; shelves.clear()
+        cache[t]?.let { shelves.addAll(it); loading = false; return }
+        loading = true
+        val out = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val a = async { runCatching { Search.kidsAudio(t) }.getOrDefault(emptyList()) }
+                val p = async { runCatching { Search.kidsPodcasts("$t for kids") }.getOrDefault(emptyList()) }
+                fun List<Search.Hit>.entries() = take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image, it.description) }
+                listOf(Shelf("Stories and audiobooks", a.await().entries()), Shelf("Podcasts", p.await().entries())).filter { it.entries.isNotEmpty() }
+            }
+        }
+        if (topic != t) return // the person picked something else meanwhile
+        if (out.isNotEmpty()) cache[t] = out
+        shelves.addAll(out)
+        loading = false
+    }
+}
+
 object Discover {
     /** title, search text, 0 free audio / 1 podcasts */
     private val BUILT_IN = listOf(
@@ -194,6 +235,35 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
             }
         }
         GettingStarted()
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Learn", style = MaterialTheme.typography.titleMedium)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(Learn.topics) { (label, term) ->
+                    FilterChip(
+                        selected = Learn.topic == term,
+                        onClick = { if (Learn.topic == term) Learn.close() else Snack.scope.launch { Learn.open(term, label.substringAfter(' ')) } },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            var q by remember { mutableStateOf("") }
+            val focus = LocalFocusManager.current
+            OutlinedTextField(
+                value = q, onValueChange = { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Learn about anything, like volcanoes") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); val t = q; Snack.scope.launch { Learn.open(t, t.trim().replaceFirstChar { it.uppercase() }) } })
+            )
+            if (Learn.topic != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("About ${Learn.title.lowercase()}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = { Learn.close() }) { Text("Close") }
+                }
+                if (Learn.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Learn.shelves.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
+                if (!Learn.loading && Learn.shelves.isEmpty()) Hint("Nothing for children on that yet. Try a simpler word, like \"frogs\" or \"planets\".")
+            } else Hint("Pick a topic, or type your own. Only children's audio shows up.")
+        }
         if (Discover.loading && Discover.shelves.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
         Discover.error?.let {
