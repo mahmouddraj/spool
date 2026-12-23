@@ -33,7 +33,7 @@ class DiscoverEntry(
     val kind: String = "link", val image: String? = null, val description: String = ""
 )
 
-class Shelf(val title: String, val entries: List<DiscoverEntry>)
+class Shelf(val title: String, val entries: List<DiscoverEntry>, val tag: String = "")
 
 internal fun DiscoverEntry.toJson(): org.json.JSONObject = org.json.JSONObject()
     .put("title", title).put("note", note).put("ref", ref).put("source", source)
@@ -121,24 +121,59 @@ object Learn {
 }
 
 object Discover {
-    /** title, search text, 0 free audio / 1 podcasts */
+    /** title, search text, 0 free audio / 1 podcasts, filter tag */
+    private class Spec(val title: String, val q: String, val mode: Int, val tag: String)
     private val BUILT_IN = listOf(
-        Triple("Bedtime stories", "bedtime", 0),
-        Triple("Fairy tales", "fairy tales", 0),
-        Triple("Aesop's fables", "fables", 0),
-        Triple("Children's classics", "wind in the willows", 0),
-        Triple("Nursery rhymes and songs", "nursery rhymes", 0),
-        Triple("Lullabies", "lullaby", 0),
-        Triple("Story podcasts", "stories for kids", 1),
-        Triple("Learning podcasts", "science for kids", 1)
+        Spec("Bedtime stories", "bedtime", 0, "Calm"),
+        Spec("Fairy tales", "fairy tales", 0, "Stories"),
+        Spec("Aesop's fables", "fables", 0, "Stories"),
+        Spec("Children's classics", "wind in the willows", 0, "Stories"),
+        Spec("Nursery rhymes and songs", "nursery rhymes", 0, "Music"),
+        Spec("Lullabies", "lullaby", 0, "Calm"),
+        Spec("Story podcasts", "stories for kids", 1, "Stories"),
+        Spec("Calm podcasts", "calm bedtime stories for kids", 1, "Calm"),
+        Spec("Music podcasts", "kids music songs", 1, "Music"),
+        Spec("Learning podcasts", "science for kids", 1, "Learn")
     )
+
+    /** Well-known kids' shows, looked up by name each time so their links stay current. A show that can't be found is skipped. */
+    private class Pick(val title: String, val tag: String, val names: List<String>)
+    private val PICKS = listOf(
+        Pick("Top picks: science and curiosity", "Learn", listOf("Wow in the World", "Brains On", "But Why", "Tumble Science Podcast", "Smash Boom Best", "Greeking Out", "Fun Kids Science Weekly")),
+        Pick("Top picks: stories", "Stories", listOf("Circle Round", "Story Pirates", "Stories Podcast", "Storynory", "Little Stories for Tiny People", "Six Minutes")),
+        Pick("Top picks: history and big questions", "Learn", listOf("The Past and the Curious", "Forever Ago", "Short and Curly", "Who Was"))
+    )
+
+    /** Shelves for the time of year. */
+    private fun seasonal(): List<Spec> = when (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)) {
+        11 -> listOf(
+            Spec("Christmas stories", "christmas", 0, "Stories"),
+            Spec("Christmas podcasts", "christmas stories for kids", 1, "Stories"),
+            Spec("Road trip listening", "road trip stories for kids", 1, "Stories")
+        )
+        0 -> listOf(Spec("Road trip listening", "road trip stories for kids", 1, "Stories"))
+        else -> emptyList()
+    }
+
+    val FILTERS = listOf("All", "Stories", "Learn", "Calm", "Music")
+    var filter by mutableStateOf("All")
 
     val shelves = mutableStateListOf<Shelf>()
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     private var loaded = false
 
-    /** Loads once per app run unless forced. Built-in shelves run in parallel. */
+    private fun Search.Hit.toEntry() = DiscoverEntry(title, subtitle, ref, source, kind, image, description)
+
+    private fun saveCache(cache: java.io.File) = runCatching {
+        val arr = org.json.JSONArray()
+        shelves.toList().forEach { sh ->
+            arr.put(org.json.JSONObject().put("title", sh.title).put("tag", sh.tag).put("entries", org.json.JSONArray().also { a -> sh.entries.forEach { en -> a.put(en.toJson()) } }))
+        }
+        cache.writeText(arr.toString())
+    }
+
+    /** Loads once per app run unless forced. Shelves from the last six hours are reused without asking the internet again. */
     suspend fun load(ctx: Context, force: Boolean = false) {
         if (loaded && !force) return
         loaded = true
@@ -151,38 +186,55 @@ object Discover {
             val old = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val es = o.getJSONArray("entries")
-                Shelf(o.getString("title"), (0 until es.length()).map { j -> entryFrom(es.getJSONObject(j)) })
+                Shelf(o.getString("title"), (0 until es.length()).map { j -> entryFrom(es.getJSONObject(j)) }, o.optString("tag"))
             }
             shelves.addAll(old)
         }
-        withContext(Dispatchers.IO) {
-            val results = coroutineScope {
-                BUILT_IN.map { (title, q, mode) ->
+        if (!force && shelves.isNotEmpty() && cache.isFile && System.currentTimeMillis() - cache.lastModified() < 6 * 3600_000L) {
+            loading = false
+            return
+        }
+        val specs = seasonal() + BUILT_IN
+        val fresh = withContext(Dispatchers.IO) {
+            coroutineScope {
+                specs.map { sp ->
                     async {
                         // Kids only, and whole playlists: audiobooks and shows with many parts, never a single clip
-                        val hits = runCatching {
-                            if (mode == 1) Search.kidsPodcasts(q) else Search.kidsAudio(q)
-                        }.getOrDefault(emptyList())
-                        Shelf(title, hits.take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image, it.description) })
+                        val hits = runCatching { if (sp.mode == 1) Search.kidsPodcasts(sp.q) else Search.kidsAudio(sp.q) }.getOrDefault(emptyList())
+                        Shelf(sp.title, hits.take(12).map { it.toEntry() }, sp.tag)
                     }
                 }.map { it.await() }
+            }.filter { it.entries.isNotEmpty() }
+        }
+        if (fresh.isNotEmpty()) {
+            shelves.clear()
+            shelves.addAll(fresh)
+            saveCache(cache)
+        } else if (shelves.isEmpty()) error = "Couldn't load anything. Check your connection and tap Refresh."
+        loading = false
+
+        // Top picks arrive a little later, one show at a time, so Apple's search limit isn't hit
+        val seasonCount = shelves.count { sh -> seasonal().any { it.title == sh.title } }
+        var at = seasonCount
+        for (pick in PICKS) {
+            val entries = ArrayList<DiscoverEntry>()
+            for (name in pick.names) {
+                val hit = withContext(Dispatchers.IO) { runCatching { Search.kidsPodcastNamed(name) }.getOrNull() }
+                if (hit != null) entries.add(hit.toEntry())
+                kotlinx.coroutines.delay(1200)
             }
-            withContext(Dispatchers.Main) {
-                val fresh = results.filter { it.entries.isNotEmpty() }
-                if (fresh.isNotEmpty()) {
-                    shelves.clear()
-                    shelves.addAll(fresh)
-                    runCatching {
-                        val arr = org.json.JSONArray()
-                        fresh.forEach { sh ->
-                            arr.put(org.json.JSONObject().put("title", sh.title).put("entries", org.json.JSONArray().also { a -> sh.entries.forEach { en -> a.put(en.toJson()) } }))
-                        }
-                        cache.writeText(arr.toString())
-                    }
-                } else if (shelves.isEmpty()) error = "Couldn't load anything. Check your connection and tap Refresh."
+            if (entries.isNotEmpty()) {
+                shelves.removeAll { it.title == pick.title }
+                shelves.add(minOf(at, shelves.size), Shelf(pick.title, entries, pick.tag))
+                at++
             }
         }
-        loading = false
+        // A show should only appear once
+        val seen = HashSet<String>()
+        val deduped = shelves.toList().map { sh -> Shelf(sh.title, sh.entries.filter { seen.add(it.ref) }, sh.tag) }.filter { it.entries.isNotEmpty() }
+        shelves.clear()
+        shelves.addAll(deduped)
+        saveCache(cache)
     }
 }
 
@@ -193,7 +245,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
     val scope = rememberCoroutineScope()
     var showSearch by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<DiscoverEntry?>(null) }
-    LaunchedEffect(Unit) { Saved.load(ctx); Discover.load(ctx) }
+    LaunchedEffect(Unit) { Saved.load(ctx); Snack.scope.launch { Discover.load(ctx) } }
 
     if (showSearch) SearchDialog(
         onLink = { SpoolState.link = it; SpoolState.fileUri = null; goToSpool() },
@@ -233,7 +285,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
     }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = Discover.loading, onRefresh = { scope.launch { Discover.load(ctx, force = true) } }, modifier = Modifier.weight(1f)
+        isRefreshing = Discover.loading, onRefresh = { Snack.scope.launch { Discover.load(ctx, force = true) } }, modifier = Modifier.weight(1f)
     ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedCard(Modifier.fillMaxWidth().clickable { showSearch = true }) {
@@ -245,7 +297,12 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
             }
         }
         GettingStarted()
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(Discover.FILTERS) { f ->
+                FilterChip(selected = Discover.filter == f, onClick = { Discover.filter = f }, label = { Text(f) })
+            }
+        }
+        if (Discover.filter == "All" || Discover.filter == "Learn") Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Learn", style = MaterialTheme.typography.titleMedium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(Learn.topics + Learn.moods) { (label, term, pod) ->
@@ -279,21 +336,37 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         Discover.error?.let {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { scope.launch { Discover.load(ctx, force = true) } }) { Text("Retry") }
+                TextButton(onClick = { Snack.scope.launch { Discover.load(ctx, force = true) } }) { Text("Retry") }
             }
         }
 
         if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList()), { quick(it) }) { e -> picked = e }
         else if (!Discover.loading) Hint("Tap ♡ on any card to keep it here for later.")
-        Discover.shelves.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
+        Discover.shelves.filter { Discover.filter == "All" || it.tag == Discover.filter }.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
+        if (!Discover.loading && Discover.shelves.none { Discover.filter == "All" || it.tag == Discover.filter }) Hint("Nothing here yet. Pull down to refresh.")
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = { scope.launch { Discover.load(ctx, force = true) } },
+                onClick = { Snack.scope.launch { Discover.load(ctx, force = true) } },
                 enabled = !Discover.loading
             ) { Text(if (Discover.loading) "Loading…" else "Refresh") }
         }
-        Hint("Shelves only list children's audio from LibriVox, the Internet Archive and Apple's Kids & Family podcasts. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
+        var sources by remember { mutableStateOf(false) }
+        TextButton(onClick = { sources = true }) { Text("Where does this come from?") }
+        if (sources) AlertDialog(
+            onDismissRequest = { sources = false },
+            confirmButton = { TextButton(onClick = { sources = false }) { Text("Close") } },
+            title = { Text("Sources") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("LibriVox, through the Internet Archive: free audiobooks read by volunteers. Mostly public domain, so the safest choice for cards.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Internet Archive: old-time radio and recordings. Licences vary, so check each one.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Apple Podcasts directory: only the Kids & Family category, clean shows that have published in the last two years. Episodes come from each show's own feed.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Top picks: well-known kids' shows, looked up by name each time so the links stay current.", style = MaterialTheme.typography.bodyMedium)
+                    Text("Anything you put on a card should be free to copy, or yours. Yoto asks people not to put material they don't have the right to use on cards.", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        )
         Spacer(Modifier.height(8.dp))
     }
     }

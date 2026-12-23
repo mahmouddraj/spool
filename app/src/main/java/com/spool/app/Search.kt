@@ -113,7 +113,8 @@ object Search {
         val clean = q.replace(Regex("""[\"():\[\]{}^~*?\\/]"""), " ").trim()
         val collections = "collection:librivoxaudio OR collection:audio_bookspoetry OR collection:oldtimeradio OR collection:audio_podcast"
         val kids = "subject:(children OR child OR juvenile OR kids OR \"fairy tales\" OR fables OR nursery OR lullaby OR lullabies OR bedtime)"
-        val query = "(title:($clean) OR subject:($clean)) AND $kids AND ($collections) AND mediatype:audio AND -subject:(erotica OR adult OR horror)"
+        val english = if (java.util.Locale.getDefault().language == "en") " AND language:(English OR eng)" else ""
+        val query = "(title:($clean) OR subject:($clean)) AND $kids AND ($collections) AND mediatype:audio AND -subject:(erotica OR adult OR horror)$english"
         val docs = getJson(
             "https://archive.org/advancedsearch.php?q=${enc(query)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=collection" +
                 "&rows=14&page=1&output=json&sort%5B%5D=downloads+desc"
@@ -136,19 +137,30 @@ object Search {
 
     /** Podcasts in Apple's Kids & Family category, clean only. */
     fun kidsPodcasts(q: String): List<Hit> {
-        val res = getJson("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=50&explicit=No&term=${enc(q)}").optJSONArray("results")
+        val country = java.util.Locale.getDefault().country.ifBlank { "US" }
+        val res = getJson("https://itunes.apple.com/search?media=podcast&entity=podcast&limit=50&explicit=No&country=$country&term=${enc(q)}").optJSONArray("results")
+        val oldest = System.currentTimeMillis() - 2 * 365L * 24 * 3600 * 1000
         return (0 until (res?.length() ?: 0)).mapNotNull {
             val o = res!!.getJSONObject(it)
             val feed = o.optString("feedUrl")
             val genres = o.optJSONArray("genres")?.let { g -> (0 until g.length()).map { i -> g.optString(i) } }.orEmpty()
             val kids = "Kids & Family" in genres || o.optString("primaryGenreName") == "Kids & Family"
-            if (feed.isBlank() || !kids || o.optString("contentAdvisoryRating").equals("Explicit", true)) null
+            // Shows that stopped publishing over two years ago, or have almost nothing in them, aren't worth a card
+            val last = runCatching { java.time.Instant.parse(o.optString("releaseDate")).toEpochMilli() }.getOrNull()
+            val stale = (last != null && last < oldest) || (o.has("trackCount") && o.optInt("trackCount") in 1..2)
+            if (feed.isBlank() || !kids || stale || o.optString("contentAdvisoryRating").equals("Explicit", true)) null
             else Hit(
                 o.optString("collectionName"),
                 listOf(o.optString("artistName"), "${o.optInt("trackCount")} episodes").filter { x -> x.isNotBlank() }.joinToString(" · "),
                 feed, "Podcast", "feed", o.optString("artworkUrl600").ifBlank { o.optString("artworkUrl100") }.ifBlank { null }
             )
         }
+    }
+
+    /** One well-known kids' podcast by name, or null if it isn't there as a kids' show. */
+    fun kidsPodcastNamed(name: String): Hit? {
+        val want = name.lowercase().filter { it.isLetterOrDigit() }
+        return kidsPodcasts(name).firstOrNull { it.title.lowercase().filter { c -> c.isLetterOrDigit() }.contains(want) }
     }
 
     private fun openverseAbout(o: JSONObject): String {
