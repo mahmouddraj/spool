@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -507,7 +508,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             Box(Modifier.fillMaxWidth().height(88.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)))
         }
         if (!lib.loading && lib.error == null && lib.playlists.isEmpty()) {
-            OutlinedCard(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                 Column(Modifier.padding(20.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(72.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) { Text("🎧", style = MaterialTheme.typography.headlineMedium) }
                     Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
@@ -518,6 +519,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         }
         if (lib.playlists.size > 5) OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true, label = { Text("Search playlists") },
+            shape = RoundedCornerShape(28.dp),
             trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear search") } },
             modifier = Modifier.fillMaxWidth()
         )
@@ -568,12 +570,13 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
                         else if (twoPane && open?.cardId == p.cardId) MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
+                        else MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            RemoteImage(p.coverUrl, 128.dp)
+                            Box(Modifier.size(128.dp).clip(RoundedCornerShape(14.dp))) { RemoteImage(p.coverUrl, 128.dp) }
                             if (isSel) Box(
                                 Modifier.align(Alignment.TopEnd).size(28.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
                                 contentAlignment = Alignment.Center
@@ -599,11 +602,12 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
                         else if (twoPane && open?.cardId == p.cardId) MaterialTheme.colorScheme.secondaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
+                        else MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RemoteImage(p.coverUrl, 72.dp)
+                        Box(Modifier.size(72.dp).clip(RoundedCornerShape(14.dp))) { RemoteImage(p.coverUrl, 72.dp) }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(p.title, maxLines = 2, style = MaterialTheme.typography.titleMedium)

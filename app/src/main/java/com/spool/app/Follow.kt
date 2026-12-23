@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -389,7 +390,7 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
             found?.let { list ->
                 if (list.isEmpty()) Hint("No episodes match that.")
                 list.forEach { (showTitle, show, t) ->
-                    OutlinedCard(Modifier.fillMaxWidth().clickable {
+                    Card(Modifier.fillMaxWidth().clickable {
                         val key = "🎙 ${t.title}"
                         SpoolState.webPicks[key] = WebAudio.Item(t.title, listOf(t), show.cover, "")
                         SpoolState.link = key
@@ -409,7 +410,7 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
         if (Follows.list.isNotEmpty()) {
             Section("Following (${Follows.list.size})") {
                 Follows.list.toList().forEach { f ->
-                    OutlinedCard(Modifier.fillMaxWidth()) {
+                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(f.link.removePrefix("https://").removePrefix("www."), maxLines = 1, style = MaterialTheme.typography.bodyMedium)
                             Hint("→ ${f.cardTitle}")

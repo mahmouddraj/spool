@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.horizontalScroll
@@ -173,13 +174,29 @@ fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, content = content)
 }
 
-/** A titled card that groups related controls. */
+/** A titled card that groups related controls. "Step 1 · Title" gets a numbered badge. Collapsible ones fold away to a single row. */
 @Composable
-fun Section(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
+fun Section(title: String? = null, collapsible: Boolean = false, startOpen: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable(title) { mutableStateOf(startOpen || !collapsible) }
+    Card(
+        Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (title != null) Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
+            if (title != null) {
+                val step = Regex("^Step (\\d) · (.*)$").find(title)
+                Row(
+                    Modifier.fillMaxWidth().then(if (collapsible) Modifier.clickable { open = !open } else Modifier),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (step != null) Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                        Text(step.groupValues[1], color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Text(step?.groupValues?.get(2) ?: title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (collapsible) Text(if (open) "▴" else "▾", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (open) content()
         }
     }
 }
@@ -1009,14 +1026,16 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                     enabled = !working
                 )
             }
-            OutlinedButton(
-                onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
-                enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text(if (s.fileUri == null) "Or choose audio files" else "Change file", maxLines = 1) }
-            OutlinedButton(
-                onClick = { folderPicker.launch(null) },
-                enabled = !working, modifier = Modifier.fillMaxWidth()
-            ) { Text("Or choose a folder of audio files", maxLines = 1) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
+                    enabled = !working, modifier = Modifier.weight(1f)
+                ) { Text(if (s.fileUri == null) "📁 Audio files" else "📁 Change file", maxLines = 1) }
+                OutlinedButton(
+                    onClick = { folderPicker.launch(null) },
+                    enabled = !working, modifier = Modifier.weight(1f)
+                ) { Text("🗂 A folder", maxLines = 1) }
+            }
             kind?.let {
                 Text(
                     it, style = MaterialTheme.typography.labelLarge,
@@ -1118,9 +1137,17 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         }
 
         val destination = y.target?.let { "Add to ${it.title}" } ?: "New playlist"
-        Text("Step 2 · Where it goes", style = MaterialTheme.typography.labelLarge)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(28.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+                Text("2", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
+            }
+            Text("Where it goes", style = MaterialTheme.typography.titleMedium)
+        }
         Tip("spool_options", "Tap the card below to choose a playlist, how to split the audio, and other options.")
-        OutlinedCard(Modifier.fillMaxWidth().clickable(enabled = !working) { showOptions = true }) {
+        Card(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(enabled = !working) { showOptions = true },
+            shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(destination, style = MaterialTheme.typography.titleMedium, maxLines = 1)
@@ -1288,7 +1315,7 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
     ) {
         Text(
-            "Step 3 · Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
+            "Spool it" + if (s.queue.isNotEmpty()) " (+${s.queue.size} queued)" else "",
             style = MaterialTheme.typography.titleMedium
         )
     }
@@ -1336,14 +1363,17 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             vm.yotoNote?.let { Hint(it) }
         }
 
-        OutlinedCard(Modifier.fillMaxWidth().clickable(onClick = openHistory)) {
+        Card(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).clickable(onClick = openHistory),
+            shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
             Column(Modifier.padding(16.dp)) {
                 Text("History", style = MaterialTheme.typography.titleMedium)
                 Hint("What was uploaded and when, with any errors.")
             }
         }
 
-        Section("Appearance") {
+        Section("Appearance", collapsible = true, startOpen = false) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Match phone", "Light", "Dark").forEachIndexed { i, label ->
                     FilterChip(
@@ -1421,7 +1451,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Data") {
+        Section("Data", collapsible = true, startOpen = false) {
             var wifi by remember { mutableStateOf(Net.wifiOnly(ctx)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1432,7 +1462,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("When it's done") {
+        Section("When it's done", collapsible = true, startOpen = false) {
             var chime by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getBoolean("chime", false)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -1443,7 +1473,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Audio") {
+        Section("Audio", collapsible = true, startOpen = false) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Even out volume")
@@ -1470,7 +1500,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Titles") {
+        Section("Titles", collapsible = true, startOpen = false) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Tidy track titles")
@@ -1480,7 +1510,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Storage") {
+        Section("Storage", collapsible = true, startOpen = false) {
             fun size(f: java.io.File): Long = if (f.isFile) f.length() else f.listFiles()?.sumOf { size(it) } ?: 0L
             fun fmt(b: Long) = if (b >= 1_000_000) "%.1f MB".format(b / 1e6) else "%d KB".format(b / 1000)
             var temp by remember { mutableStateOf(0L) }
@@ -1526,7 +1556,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("Icons") {
+        Section("Icons", collapsible = true, startOpen = false) {
             Text("When no picture fits a title")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Music note", "Number", "Letter").forEachIndexed { i, label ->
@@ -1540,7 +1570,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             Hint("Spool matches icons to titles automatically. Numbers and letters are drawn as 16×16 pixel icons.")
         }
 
-        Section("YouTube downloader") {
+        Section("YouTube downloader", collapsible = true, startOpen = false) {
             var version by remember { mutableStateOf("…") }
             var note by remember { mutableStateOf<String?>(null) }
             var checking by remember { mutableStateOf(false) }
@@ -1566,7 +1596,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             note?.let { Hint(it) }
         }
 
-        Section("Backup") {
+        Section("Backup", collapsible = true, startOpen = false) {
             var note by remember { mutableStateOf<String?>(null) }
             val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
                 if (uri != null) {
@@ -1588,7 +1618,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             note?.let { Hint(it) }
         }
 
-        Section("Support") {
+        Section("Support", collapsible = true, startOpen = false) {
             Hint("If something goes wrong, copy the report and send it to whoever is fixing Spool. It has your build, phone model and the last steps, and no passwords or login tokens.")
             var copied by remember { mutableStateOf(false) }
             val clipboard = LocalClipboardManager.current
@@ -1606,7 +1636,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             }
         }
 
-        Section("About") {
+        Section("About", collapsible = true, startOpen = false) {
             Text("Spool build ${Updater.installedCode(ctx)}")
             OutlinedButton(onClick = {
                 UpdateUi.note = "Checking…"
