@@ -102,8 +102,8 @@ object Follows {
         schedule(ctx)
     }
 
-    /** How often Auto-add checks, in hours. */
-    fun hours(ctx: Context): Int = prefs(ctx).getInt("hours", 6)
+    /** How often Auto-add checks, in hours: 168 weekly, 720 monthly, 0 never (Check now still works). */
+    fun hours(ctx: Context): Int = prefs(ctx).getInt("hours", 168).takeIf { it == 168 || it == 720 || it == 0 } ?: 168
 
     fun setHours(ctx: Context, h: Int) {
         prefs(ctx).edit().putInt("hours", h).apply()
@@ -112,7 +112,7 @@ object Follows {
 
     fun schedule(ctx: Context) {
         val wm = WorkManager.getInstance(ctx)
-        if (list.isEmpty()) {
+        if (list.isEmpty() || hours(ctx) == 0) {
             wm.cancelUniqueWork("follows")
             return
         }
@@ -356,7 +356,7 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Hint(
             "Follow a YouTube playlist, Spotify playlist or podcast and Spool adds new items to a Yoto playlist for you, " +
-                "checking on a schedule you choose below. It needs your phone on, with battery saving not blocking Spool."
+                "checking on the schedule set in Settings, Auto-add. It needs your phone on, with battery saving not blocking Spool."
         )
         Section("Follow a playlist") {
             OutlinedTextField(
@@ -388,16 +388,6 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
             ) { Text(if (busy) "Reading the playlist…" else "Follow") }
             note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Hint("Items already in it now are ignored. Only new ones are added.")
-        }
-
-        if (Follows.list.isNotEmpty()) Section("How often to check") {
-            var h by remember { mutableStateOf(Follows.hours(ctx)) }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(1 to "Every hour", 6 to "Every 6 hours", 12 to "Twice a day", 24 to "Daily").forEach { (v, label) ->
-                    FilterChip(selected = h == v, onClick = { h = v; Follows.setHours(ctx, v) }, label = { Text(label) })
-                }
-            }
-            Hint("Android may check a little later than this to save battery. It keeps working after a restart.")
         }
 
         if (Follows.list.any { Follows.isFeed(it.link) }) Section("Search my shows") {

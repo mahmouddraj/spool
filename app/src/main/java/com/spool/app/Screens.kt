@@ -1542,6 +1542,17 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
         }
 
         Label("How Spool works")
+        Group("Auto-add", "🔄", "How often to check for new items") {
+            var h by remember { mutableStateOf(Follows.hours(ctx)) }
+            Text("Check followed playlists and podcasts", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(168 to "Once a week", 720 to "Once a month", 0 to "Never").forEach { (v, label) ->
+                    FilterChip(selected = h == v, onClick = { h = v; Follows.load(ctx); Follows.setHours(ctx, v) }, label = { Text(label) })
+                }
+            }
+            Hint(if (h == 0) "Spool won't check by itself. Use Check now on the Auto-add tab whenever you like." else "Android may check a little later than this to save battery. It keeps working after a restart.")
+        }
+
         Group("Audio", "🎧", "Splitting and quality") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
