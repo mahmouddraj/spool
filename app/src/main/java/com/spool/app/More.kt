@@ -21,6 +21,14 @@ import java.util.concurrent.CancellationException
 
 /** Connection checks and retries, so a dropped signal pauses a download instead of failing it. */
 object Net {
+    /** True on Wi-Fi or another connection that isn't metered. */
+    fun unmetered(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return true
+        return !cm.isActiveNetworkMetered
+    }
+
+    fun wifiOnly(ctx: Context) = ctx.getSharedPreferences("prefs", 0).getBoolean("wifi_only", false)
+
     fun online(ctx: Context): Boolean {
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return true
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false

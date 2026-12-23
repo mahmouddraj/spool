@@ -1,0 +1,12 @@
+# Spool's optional shrunk build. Kept broad on purpose: the libraries below use reflection or native code.
+-keep class com.spool.app.** { *; }
+-keep class com.yausername.** { *; }
+-keep class com.junkfood.** { *; }
+-keep class org.schabi.** { *; }
+-keep class com.sun.jna.** { *; }
+-keep class org.vosk.** { *; }
+-keep class com.alphacephei.** { *; }
+-keep class okhttp3.** { *; }
+-keep class org.mozilla.javascript.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-dontwarn **

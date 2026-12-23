@@ -191,9 +191,14 @@ class SpoolService : Service() {
         private const val MAX_TRACK_US = 58 * 60_000_000L // Yoto allows 60 minutes per track
         private const val PART_US = 55 * 60_000_000L
 
-        fun start(ctx: Context) = ContextCompat.startForegroundService(
-            ctx, Intent(ctx, SpoolService::class.java).setAction(ACTION_START)
-        )
+        fun start(ctx: Context) {
+            if (Net.wifiOnly(ctx) && !Net.unmetered(ctx)) {
+                SpoolState.message = "Wi-Fi only is on, and you're not on Wi-Fi. Connect to Wi-Fi, or turn it off in Settings."
+                return
+            }
+            SpoolState.message = null
+            ContextCompat.startForegroundService(ctx, Intent(ctx, SpoolService::class.java).setAction(ACTION_START))
+        }
 
         fun cancel(ctx: Context) {
             ctx.startService(Intent(ctx, SpoolService::class.java).setAction(ACTION_CANCEL))
@@ -450,17 +455,33 @@ class SpoolService : Service() {
                             }
                             files.addAll(splitOne(Uri.fromFile(dest), item.title, dir, cancelled))
                         } else {
-                            for ((i, t) in item.files.withIndex()) {
-                                if (cancelled()) throw CancellationException("cancelled")
-                                status("${tag}Downloading ${i + 1}/${item.files.size}: ${t.title}", i / item.files.size.toFloat(), 0)
-                                val dest = File(dir, "%03d.%s".format(i + 1, t.ext))
-                                val done = File(dir, dest.name + ".done")
-                                if (!(done.isFile && dest.isFile)) {
-                                    Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
-                                    done.writeText("1")
+                            // up to 3 tracks at a time; the order of the playlist stays the same
+                            val total = item.files.size
+                            val finished = java.util.concurrent.atomic.AtomicInteger(0)
+                            val got = arrayOfNulls<YotoFile>(total)
+                            val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+                            try {
+                                val jobs = item.files.mapIndexed { i, t ->
+                                    pool.submit {
+                                        if (cancelled()) throw CancellationException("cancelled")
+                                        val dest = File(dir, "%03d.%s".format(i + 1, t.ext))
+                                        val done = File(dir, dest.name + ".done")
+                                        if (!(done.isFile && dest.isFile)) {
+                                            Net.retry(applicationContext, cancelled, { status("$tag$it") }) { WebAudio.download(t.url, dest, cancelled) }
+                                            done.writeText("1")
+                                        }
+                                        got[i] = YotoFile(t.title, Uri.fromFile(dest))
+                                        val n = finished.incrementAndGet()
+                                        status("${tag}Downloaded $n/$total", n / total.toFloat(), 0)
+                                    }
                                 }
-                                files.add(YotoFile(t.title, Uri.fromFile(dest)))
+                                for (j in jobs) {
+                                    try { j.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+                                }
+                            } finally {
+                                pool.shutdownNow()
                             }
+                            got.filterNotNull().forEach { files.add(it) }
                         }
                         if (n == 0 && files.size > before) artFrom = files[before].uri
                     } else if (direct != null) {

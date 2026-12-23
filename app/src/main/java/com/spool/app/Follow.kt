@@ -100,7 +100,7 @@ object Follows {
             return
         }
         val req = PeriodicWorkRequestBuilder<FollowWorker>(6, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (Net.wifiOnly(ctx)) NetworkType.UNMETERED else NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
             .build()
         wm.enqueueUniquePeriodicWork("follows", ExistingPeriodicWorkPolicy.UPDATE, req)
     }

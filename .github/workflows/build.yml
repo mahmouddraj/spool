@@ -31,6 +31,8 @@ jobs:
           else
             echo "No signing secret set; using the shared fallback key"
           fi
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
       - name: Build debug APK
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -40,6 +42,18 @@ jobs:
         with:
           name: Spool-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Build the optional shrunk APK (an experiment, never published as an update)
+        continue-on-error: true
+        env:
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          YOTO_CLIENT_ID: ${{ vars.YOTO_CLIENT_ID }}
+        run: gradle assembleRelease --no-daemon -PversionCode=${{ github.run_number }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Spool-shrunk-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
       - name: Publish release (the app checks this for updates)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,4 +69,5 @@ jobs:
           if [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             NOTES=$(git log --pretty='- %s' "$BEFORE..HEAD")
           fi
-          gh release create "build-$RUN" "Spool-$RUN.apk" --title "$TITLE" --notes "$NOTES" --latest
+          sha256sum "Spool-$RUN.apk" | cut -d' ' -f1 > "Spool-$RUN.apk.sha256"
+          gh release create "build-$RUN" "Spool-$RUN.apk" "Spool-$RUN.apk.sha256" --title "$TITLE" --notes "$NOTES" --latest

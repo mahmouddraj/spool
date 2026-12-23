@@ -146,7 +146,22 @@ object Yoto {
         (prefs(ctx).getString("client_id", "") ?: "").ifBlank { BuildConfig.YOTO_CLIENT_ID }
     val hasBuiltInId get() = BuildConfig.YOTO_CLIENT_ID.isNotBlank()
     fun setClientId(ctx: Context, id: String) = prefs(ctx).edit().putString("client_id", id).apply()
-    fun isLoggedIn(ctx: Context) = prefs(ctx).getString("refresh", null) != null
+    /** Reads a stored token, decrypting it. Older plain-text tokens are encrypted the first time they are read. */
+    private fun getTok(ctx: Context, k: String): String? {
+        val p = prefs(ctx)
+        val v = p.getString(k, null) ?: return null
+        if (!Secure.isSealed(v)) {
+            runCatching { p.edit().putString(k, Secure.seal(v)).apply() }
+            return v
+        }
+        return Secure.open(v)
+    }
+
+    private fun putTok(e: android.content.SharedPreferences.Editor, k: String, v: String) {
+        e.putString(k, runCatching { Secure.seal(v) }.getOrDefault(v))
+    }
+
+    fun isLoggedIn(ctx: Context) = getTok(ctx, "refresh") != null
     fun logout(ctx: Context) =
         prefs(ctx).edit().remove("refresh").remove("access").remove("exp").apply()
 
@@ -200,10 +215,10 @@ object Yoto {
             }
             val j = JSONObject(text)
             val e = prefs(ctx).edit()
-                .putString("access", j.getString("access_token"))
-                .putLong("exp", System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000)
+            putTok(e, "access", j.getString("access_token"))
+            e.putLong("exp", System.currentTimeMillis() + j.optLong("expires_in", 3600) * 1000)
             // Refresh tokens are single use: always store the new one
-            if (j.has("refresh_token")) e.putString("refresh", j.getString("refresh_token"))
+            if (j.has("refresh_token")) putTok(e, "refresh", j.getString("refresh_token"))
             e.apply()
         }
     }
@@ -211,13 +226,13 @@ object Yoto {
     @Synchronized
     private fun accessToken(ctx: Context): String {
         val p = prefs(ctx)
-        val access = p.getString("access", null)
+        val access = getTok(ctx, "access")
         if (access != null && System.currentTimeMillis() < p.getLong("exp", 0) - 60_000) return access
-        val refresh = p.getString("refresh", null) ?: error("Please log in to Yoto again")
+        val refresh = getTok(ctx, "refresh") ?: error("Please log in to Yoto again")
         tokenRequest(
             ctx, "grant_type" to "refresh_token", "client_id" to clientId(ctx), "refresh_token" to refresh
         )
-        return p.getString("access", null) ?: error("Please log in to Yoto again")
+        return getTok(ctx, "access") ?: error("Please log in to Yoto again")
     }
 
     // ---- API ----

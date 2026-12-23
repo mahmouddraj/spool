@@ -13,7 +13,7 @@ import java.io.File
 object Updater {
     private const val REPO = "mahmouddraj/spool"
 
-    class Release(val code: Long, val title: String, val apkUrl: String, val notes: List<String> = emptyList())
+    class Release(val code: Long, val title: String, val apkUrl: String, val notes: List<String> = emptyList(), val shaUrl: String? = null)
 
     fun installedCode(ctx: Context): Long =
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).longVersionCode
@@ -45,10 +45,15 @@ object Updater {
         }
 
         val assets = latest.optJSONArray("assets") ?: return null
+        var sha: String? = null
+        for (i in 0 until assets.length()) {
+            val a = assets.getJSONObject(i)
+            if (a.optString("name").endsWith(".sha256")) sha = a.getString("browser_download_url")
+        }
         for (i in 0 until assets.length()) {
             val a = assets.getJSONObject(i)
             if (a.optString("name").endsWith(".apk")) {
-                return Release(code, latest.optString("name"), a.getString("browser_download_url"), notes.take(10))
+                return Release(code, latest.optString("name"), a.getString("browser_download_url"), notes.take(10), sha)
             }
         }
         return null
@@ -77,7 +82,31 @@ object Updater {
                 }
             }
         }
+        verify(ctx, out, r)
         return out
+    }
+
+    /** Refuses a download that doesn't match its published checksum or isn't signed by the same key as this app. */
+    private fun verify(ctx: Context, apk: File, r: Release) {
+        r.shaUrl?.let { url ->
+            val expected = runCatching {
+                httpClient.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string().orEmpty().trim().substringBefore(' ').lowercase() }
+            }.getOrDefault("")
+            if (expected.length == 64) {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                apk.inputStream().use { i -> val b = ByteArray(64 * 1024); while (true) { val n = i.read(b); if (n < 0) break; md.update(b, 0, n) } }
+                val actual = md.digest().joinToString("") { "%02x".format(it) }
+                if (actual != expected) { apk.delete(); error("The download is damaged (checksum doesn't match). Try again.") }
+            }
+        }
+        val pm = ctx.packageManager
+        val flag = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val mine = pm.getPackageInfo(ctx.packageName, flag).signingInfo?.apkContentsSigners?.toSet()
+        val theirs = pm.getPackageArchiveInfo(apk.path, flag)?.signingInfo?.apkContentsSigners?.toSet()
+        if (mine != null && theirs != null && mine != theirs) {
+            apk.delete()
+            error("This update isn't signed with the same key as your Spool, so it won't be installed.")
+        }
     }
 
     /** Opens the system installer. Returns false if the user must first allow installs from Spool. */

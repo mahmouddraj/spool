@@ -625,6 +625,21 @@ private fun MainShell(vm: MainViewModel) {
     val snackbar = Snack.host
     val y = YotoState
     LaunchedEffect(Unit) { LiveNet.start(ctx) }
+    var crashed by remember { mutableStateOf(java.io.File(ctx.filesDir, "last_crash.txt").exists()) }
+    if (crashed) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Spool closed unexpectedly") },
+            text = { Text("It stopped last time you used it. Sending the report helps get it fixed. It has no passwords or login tokens.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Diag.report(ctx))
+                    ctx.startActivity(Intent.createChooser(send, "Send report").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }) { Text("Send report") }
+            },
+            dismissButton = { TextButton(onClick = { Diag.clear(ctx); crashed = false }) { Text("Dismiss") } }
+        )
+    }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var wasBusy by remember { mutableStateOf(false) }
     LaunchedEffect(y.busy) {
@@ -819,6 +834,25 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             s.review = true
         }
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            runCatching { ctx.contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            val dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, tree)
+            val found = dir?.listFiles().orEmpty()
+                .filter { it.isFile && ((it.type ?: "").startsWith("audio/") || (it.name ?: "").substringAfterLast('.', "").lowercase() in WebAudio.AUDIO_EXT) }
+                .sortedWith { a, b -> TitleClean.naturalCompare(a.name.orEmpty(), b.name.orEmpty()) }
+            if (found.isEmpty()) s.message = "No audio files found in that folder."
+            else {
+                s.message = null
+                s.link = ""
+                s.fileUri = null
+                if (y.target == null && s.title.isBlank()) s.title = dir?.name.orEmpty()
+                found.forEach { d -> if (y.files.none { it.uri == d.uri }) y.files.add(YotoFile((d.name ?: "Track").substringBeforeLast('.'), d.uri)) }
+                s.reviewOffset = 0
+                s.review = true
+            }
+        }
+    }
     if (showPick) PickPlaylistDialog(onPick = { y.target = it; showPick = false }) { showPick = false }
 
     val kind = when {
@@ -868,6 +902,10 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()
             ) { Text(if (s.fileUri == null) "Or choose audio files" else "Change file", maxLines = 1) }
+            OutlinedButton(
+                onClick = { folderPicker.launch(null) },
+                enabled = !working, modifier = Modifier.fillMaxWidth()
+            ) { Text("Or choose a folder of audio files", maxLines = 1) }
             kind?.let {
                 Text(
                     it, style = MaterialTheme.typography.labelLarge,
@@ -1062,9 +1100,19 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         else "Paste a link or choose audio files to continue."
     )
     var dupeDate by remember { mutableStateOf<Long?>(null) }
+    var lowSpace by remember { mutableStateOf<Long?>(null) }
     fun startSpool() {
         Spooled.record(ctx, (if (s.fileUri == null) listOf(s.link) else emptyList()) + s.queue.toList())
         SpoolService.start(ctx)
+    }
+    lowSpace?.let { free ->
+        AlertDialog(
+            onDismissRequest = { lowSpace = null },
+            title = { Text("Low on storage") },
+            text = { Text("Only about ${free / 1_000_000} MB is free. Long downloads can fail. Free some space first, or continue anyway.") },
+            confirmButton = { TextButton(onClick = { lowSpace = null; startSpool() }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { lowSpace = null }) { Text("Cancel") } }
+        )
     }
     dupeDate?.let { t ->
         AlertDialog(
@@ -1079,7 +1127,8 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
     if (showGo) Button(
         onClick = {
             val past = if (s.fileUri == null && s.link.isNotBlank()) Spooled.whenAdded(ctx, s.link) else null
-            if (past != null) dupeDate = past else startSpool()
+            val free = ctx.cacheDir.usableSpace
+            if (past != null) dupeDate = past else if (free < 300_000_000L) lowSpace = free else startSpool()
         },
         enabled = canGo && LiveNet.online,
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
@@ -1180,6 +1229,17 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     Hint("Saves battery on OLED screens.")
                 }
                 Switch(checked = ThemePrefs.black, onCheckedChange = { ThemePrefs.setBlack(ctx, it) })
+            }
+        }
+
+        Section("Data") {
+            var wifi by remember { mutableStateOf(Net.wifiOnly(ctx)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Wi-Fi only")
+                    Hint("Downloads and Auto-add checks wait for Wi-Fi, so they don't use mobile data.")
+                }
+                Switch(checked = wifi, onCheckedChange = { wifi = it; ctx.getSharedPreferences("prefs", 0).edit().putBoolean("wifi_only", it).apply() })
             }
         }
 
