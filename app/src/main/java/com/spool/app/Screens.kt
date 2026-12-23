@@ -19,6 +19,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
@@ -1039,15 +1046,58 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             }
             if (s.queue.isNotEmpty()) {
                 Text("Queue (${s.queue.size})", style = MaterialTheme.typography.labelLarge)
-                s.queue.forEachIndexed { i, l ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "${i + 1}. " + l.removePrefix("https://").removePrefix("www."),
-                            Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall
-                        )
-                        if (i > 0) TextButton(onClick = { s.queue.add(i - 1, s.queue.removeAt(i)) }, enabled = !s.busy, modifier = Modifier.semantics { contentDescription = "Move up" }) { Text("↑") }
-                        if (i < s.queue.size - 1) TextButton(onClick = { s.queue.add(i + 1, s.queue.removeAt(i)) }, enabled = !s.busy, modifier = Modifier.semantics { contentDescription = "Move down" }) { Text("↓") }
-                        TextButton(onClick = { s.queue.removeAt(i) }, enabled = !s.busy) { Text("Remove") }
+                var dragLink by remember { mutableStateOf<String?>(null) }
+                var dragOff by remember { mutableStateOf(0f) }
+                val rowH = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
+                Hint("Press and hold a link, then drag to change the order.")
+                s.queue.toList().forEachIndexed { i, l ->
+                    val occurrence = s.queue.toList().take(i).count { it == l }
+                    val rowKey = "$l#$occurrence"
+                    key(rowKey) {
+                        val dragging = dragLink == rowKey
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .onSizeChanged { rowH[rowKey] = it.height }
+                                .zIndex(if (dragging) 1f else 0f)
+                                .graphicsLayer { translationY = if (dragging) dragOff else 0f }
+                                .background(if (dragging) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                .semantics {
+                                    customActions = listOf(
+                                        CustomAccessibilityAction("Move up") {
+                                            val at = s.queue.indexOf(l); if (at > 0) { s.queue.add(at - 1, s.queue.removeAt(at)); true } else false
+                                        },
+                                        CustomAccessibilityAction("Move down") {
+                                            val at = s.queue.indexOf(l); if (at in 0 until s.queue.size - 1) { s.queue.add(at + 1, s.queue.removeAt(at)); true } else false
+                                        }
+                                    )
+                                }
+                                .pointerInput(rowKey, s.busy) {
+                                    if (!s.busy) detectDragGesturesAfterLongPress(
+                                        onDragStart = { dragLink = rowKey; dragOff = 0f },
+                                        onDrag = { change, d ->
+                                            change.consume()
+                                            dragOff += d.y
+                                            val at = s.queue.indexOf(l)
+                                            val h = (rowH[rowKey] ?: 48).toFloat()
+                                            if (dragOff > h * 0.6f && at in 0 until s.queue.size - 1) {
+                                                s.queue.add(at + 1, s.queue.removeAt(at)); dragOff -= h
+                                            } else if (dragOff < -h * 0.6f && at > 0) {
+                                                s.queue.add(at - 1, s.queue.removeAt(at)); dragOff += h
+                                            }
+                                        },
+                                        onDragEnd = { dragLink = null; dragOff = 0f },
+                                        onDragCancel = { dragLink = null; dragOff = 0f }
+                                    )
+                                },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("⠿", Modifier.padding(end = 8.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "${s.queue.indexOf(l) + 1}. " + l.removePrefix("https://").removePrefix("www."),
+                                Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall
+                            )
+                            TextButton(onClick = { s.queue.remove(l) }, enabled = !s.busy) { Text("Remove") }
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

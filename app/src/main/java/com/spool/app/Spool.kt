@@ -512,31 +512,49 @@ class SpoolService : Service() {
                         val pl = pick ?: Net.retry(applicationContext, cancelled, { status("$tag$it") }) { SpotifyScraper.fetch(httpClient, link) }
                         if (n == 0) autoTitle = pl.name
                         val before = files.size
-                        for ((i, t) in pl.tracks.withIndex()) {
-                            if (cancelled()) throw CancellationException("cancelled")
-                            status("${tag}Downloading ${i + 1}/${pl.tracks.size}: ${t.title}", i / pl.tracks.size.toFloat(), 0)
-                            try {
-                                val prefix = "%02d - ".format(i + 1)
-                                val have = dir.listFiles()?.firstOrNull { it.name.startsWith(prefix) && !it.name.endsWith(".part") }
-                                if (have != null) {
-                                    files.add(YotoFile(t.title, Uri.fromFile(have)))
-                                    continue
+                        // up to 3 tracks at a time; the playlist order stays the same
+                        val total = pl.tracks.size
+                        val finished = java.util.concurrent.atomic.AtomicInteger(0)
+                        val failedHere = java.util.concurrent.atomic.AtomicInteger(0)
+                        val got = arrayOfNulls<YotoFile>(total)
+                        val pool = java.util.concurrent.Executors.newFixedThreadPool(3)
+                        try {
+                            val jobs = pl.tracks.mapIndexed { i, t ->
+                                pool.submit {
+                                    if (cancelled()) throw CancellationException("cancelled")
+                                    try {
+                                        val prefix = "%02d - ".format(i + 1)
+                                        val have = dir.listFiles()?.firstOrNull { it.name.startsWith(prefix) && !it.name.endsWith(".part") }
+                                        if (have != null) {
+                                            got[i] = YotoFile(t.title, Uri.fromFile(have))
+                                        } else {
+                                            val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }, tries = 2) {
+                                                AudioSource.fetch(applicationContext, t, true)
+                                            }
+                                            val dest = File(dir, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
+                                            val part = File(dir, dest.name + ".part")
+                                            f.copyTo(part, overwrite = true)
+                                            part.renameTo(dest)
+                                            f.parentFile?.deleteRecursively()
+                                            got[i] = YotoFile(t.title, Uri.fromFile(dest))
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        failedHere.incrementAndGet()
+                                    }
+                                    val done = finished.incrementAndGet()
+                                    status("${tag}Downloaded $done/$total", done / total.toFloat(), 0)
                                 }
-                                val f = Net.retry(applicationContext, cancelled, { status("$tag$it") }, tries = 2) {
-                                    AudioSource.fetch(applicationContext, t, true)
-                                }
-                                val dest = File(dir, "%02d - %s.%s".format(i + 1, safe(t.title), f.extension))
-                                val part = File(dir, dest.name + ".part")
-                                f.copyTo(part, overwrite = true)
-                                part.renameTo(dest)
-                                f.parentFile?.deleteRecursively()
-                                files.add(YotoFile(t.title, Uri.fromFile(dest)))
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                failed++
                             }
+                            for (j in jobs) {
+                                try { j.get() } catch (e: java.util.concurrent.ExecutionException) { throw e.cause ?: e }
+                            }
+                        } finally {
+                            pool.shutdownNow()
                         }
+                        got.filterNotNull().forEach { files.add(it) }
+                        failed += failedHere.get()
                         if (n == 0 && files.size > before) artFrom = files[before].uri
                     }
                 }
