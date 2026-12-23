@@ -657,7 +657,7 @@ private fun MainShell(vm: MainViewModel) {
             Spacer(Modifier.weight(1f))
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = if (tab == 2 && wide) 1200.dp else 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
+        Column(Modifier.widthIn(max = if ((tab == 2 || tab == 0) && wide) 1200.dp else 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
             androidx.compose.animation.Crossfade(targetState = if (tab == 4 && history) 5 else tab, label = "tab") { t ->
                 when (t) {
                     5 -> HistoryScreen()

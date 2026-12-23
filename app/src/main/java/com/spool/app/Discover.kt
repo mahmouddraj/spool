@@ -154,23 +154,25 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         },
         onDismiss = { showSearch = false }
     )
-    picked?.let { e ->
-        DetailDialog(
-            title = e.title, source = e.source, image = e.image, note = e.note, ref = e.ref, kind = e.kind,
-            onLink = { SpoolState.link = it; SpoolState.fileUri = null; picked = null; goToSpool() },
-            onItem = { name, item ->
-                val key = "🎙 $name"
-                SpoolState.webPicks[key] = item
-                SpoolState.link = key
-                SpoolState.fileUri = null
-                picked = null
-                goToSpool()
-            },
-            onDismiss = { picked = null }, description = e.description
-        )
-    }
+    val twoPane = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 700
+    @Composable
+    fun detail(e: DiscoverEntry, embedded: Boolean) = DetailDialog(
+        title = e.title, source = e.source, image = e.image, note = e.note, ref = e.ref, kind = e.kind,
+        onLink = { SpoolState.link = it; SpoolState.fileUri = null; picked = null; goToSpool() },
+        onItem = { name, item ->
+            val key = "🎙 $name"
+            SpoolState.webPicks[key] = item
+            SpoolState.link = key
+            SpoolState.fileUri = null
+            picked = null
+            goToSpool()
+        },
+        onDismiss = { picked = null }, description = e.description, embedded = embedded
+    )
+    if (!twoPane) picked?.let { e -> detail(e, false) }
 
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedCard(Modifier.fillMaxWidth().clickable { showSearch = true }) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -195,6 +197,13 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         }
         Hint("Shelves only list children's audio from LibriVox, the Internet Archive and Apple's Kids & Family podcasts. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
         Spacer(Modifier.height(8.dp))
+    }
+    if (twoPane) Box(Modifier.weight(1.1f).fillMaxHeight()) {
+        val e = picked
+        if (e == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Hint("Tap a card to see its description and tracks.")
+        } else androidx.compose.runtime.key(e.ref) { detail(e, true) }
+    }
     }
 }
 
@@ -243,7 +252,7 @@ private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
 internal fun DetailDialog(
     title: String, source: String, image: String?, note: String, ref: String, kind: String,
     onLink: (String) -> Unit, onItem: (String, WebAudio.Item) -> Unit, onDismiss: () -> Unit,
-    description: String = ""
+    description: String = "", embedded: Boolean = false
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var extra by remember { mutableStateOf(description) }
@@ -278,14 +287,7 @@ internal fun DetailDialog(
     }
     fun len(s: Int) = if (s <= 0) "" else if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).fillMaxHeight(0.9f),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
-        ) {
+    DetailHost(embedded, onDismiss) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     RemoteImage(image, 96.dp)
@@ -361,6 +363,20 @@ internal fun DetailDialog(
                     ) { Text(if (isFeed) "Add ${chosen.size} episode(s) to Spool" else "Add to Spool") }
                 }
             }
-        }
+    }
+}
+
+/** A pop-up on a phone, or a plain panel when there is room beside the shelves. */
+@Composable
+private fun DetailHost(embedded: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    if (embedded) Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.large, tonalElevation = 2.dp) { content() }
+    else androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).fillMaxHeight(0.9f),
+            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
+        ) { content() }
     }
 }
