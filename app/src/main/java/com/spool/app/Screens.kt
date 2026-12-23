@@ -920,12 +920,17 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     OutlinedButton(onClick = vm::yotoLogout) { Text("Log out") }
                 }
             } else {
-                OutlinedTextField(
-                    value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
-                    label = { Text("Yoto client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
-                )
+                var advanced by remember { mutableStateOf(!Yoto.hasBuiltInId) }
                 Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
-                Hint("Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL.")
+                if (Yoto.hasBuiltInId) TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
+                if (advanced) {
+                    OutlinedTextField(
+                        value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
+                        label = { Text("Yoto client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                    )
+                    Hint("Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL." +
+                        if (Yoto.hasBuiltInId) " Leave this as it is to use the one built into Spool." else "")
+                }
             }
             vm.yotoNote?.let { Hint(it) }
         }

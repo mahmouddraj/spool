@@ -34,6 +34,7 @@ jobs:
       - name: Build debug APK
         env:
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          YOTO_CLIENT_ID: ${{ vars.YOTO_CLIENT_ID }}
         run: gradle assembleDebug --no-daemon -PversionCode=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:

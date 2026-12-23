@@ -142,7 +142,9 @@ object Yoto {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("yoto", 0)
 
-    fun clientId(ctx: Context) = prefs(ctx).getString("client_id", "") ?: ""
+    fun clientId(ctx: Context): String =
+        (prefs(ctx).getString("client_id", "") ?: "").ifBlank { BuildConfig.YOTO_CLIENT_ID }
+    val hasBuiltInId get() = BuildConfig.YOTO_CLIENT_ID.isNotBlank()
     fun setClientId(ctx: Context, id: String) = prefs(ctx).edit().putString("client_id", id).apply()
     fun isLoggedIn(ctx: Context) = prefs(ctx).getString("refresh", null) != null
     fun logout(ctx: Context) =

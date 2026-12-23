@@ -31,10 +31,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun yotoLogin() {
         if (yotoClientId.isBlank()) {
-            yotoNote = "Enter your Yoto client ID first"
+            yotoNote = "Add your Yoto client ID under Advanced first"
             return
         }
-        Yoto.setClientId(getApplication(), yotoClientId.trim())
+        if (yotoClientId.trim() != BuildConfig.YOTO_CLIENT_ID) Yoto.setClientId(getApplication(), yotoClientId.trim())
         yotoNote = null
         getApplication<Application>().startActivity(Yoto.loginIntent(getApplication()))
     }
