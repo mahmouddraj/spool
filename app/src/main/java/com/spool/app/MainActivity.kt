@@ -533,10 +533,16 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        var grid by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getBoolean("library_grid", false)) }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Newest", "Largest", "Longest", "A–Z").forEachIndexed { i, label ->
                 FilterChip(selected = sort == i, onClick = { sort = i }, label = { Text(label) })
             }
+            FilterChip(
+                selected = grid,
+                onClick = { grid = !grid; ctx.getSharedPreferences("prefs", 0).edit().putBoolean("library_grid", grid).apply() },
+                label = { Text(if (grid) "Covers ✓" else "Covers") }
+            )
         }
         val ordered = when (sort) {
             1 -> visible.sortedByDescending { lib.info[it.cardId]?.bytes ?: -1L }
@@ -547,7 +553,41 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         androidx.compose.material3.pulltorefresh.PullToRefreshBox(
             isRefreshing = lib.loading, onRefresh = { refresh() }, modifier = Modifier.weight(1f)
         ) {
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (grid) androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+            androidx.compose.foundation.lazy.grid.GridCells.Adaptive(150.dp), Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            gridItems(ordered, key = { it.cardId }) { p ->
+                val isSel = p.cardId in selected
+                fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
+                Card(
+                    Modifier.fillMaxWidth().combinedClickable(
+                        onClick = { if (selected.isNotEmpty()) toggle() else open = p },
+                        onLongClick = { if (!ThemePrefs.reduceMotion) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); toggle() }
+                    ),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
+                        else if (twoPane && open?.cardId == p.cardId) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            RemoteImage(p.coverUrl, 128.dp)
+                            if (isSel) Box(
+                                Modifier.align(Alignment.TopEnd).size(28.dp).background(MaterialTheme.colorScheme.primary, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) { Text("✓", color = MaterialTheme.colorScheme.onPrimary) }
+                        }
+                        Text(p.title, maxLines = 2, style = MaterialTheme.typography.titleSmall)
+                        lib.info[p.cardId]?.let { inf ->
+                            val len = if (inf.seconds >= 3600) "%dh %dm".format(inf.seconds / 3600, inf.seconds % 3600 / 60) else "%d min".format(inf.seconds / 60)
+                            Text("${inf.tracks} tracks · $len", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        } else LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(ordered, key = { it.cardId }) { p ->
                 val isSel = p.cardId in selected
                 fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
