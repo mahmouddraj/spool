@@ -118,6 +118,12 @@ internal fun HistoryScreen() {
 
 /** Plays one track at a time in the review screen, optionally just the trimmed part. */
 class TrackPlayer(private val ctx: Context) {
+    companion object {
+        private var shared: TrackPlayer? = null
+        /** One player for the whole app, so playback carries on while you move between tabs. */
+        fun get(ctx: Context): TrackPlayer = shared ?: TrackPlayer(ctx.applicationContext).also { shared = it }
+    }
+    var title by mutableStateOf("")
     var current by mutableStateOf<YotoFile?>(null)
     private var mp: android.media.MediaPlayer? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -138,6 +144,7 @@ class TrackPlayer(private val ctx: Context) {
             m.setOnErrorListener { _, _, _ -> stop(); true }
             m.prepareAsync()
             mp = m
+            title = f.title
             current = f
         } catch (_: Exception) {
             stop()
@@ -147,7 +154,7 @@ class TrackPlayer(private val ctx: Context) {
     /** Plays a streamed track (Library). Tapping the same key again stops it. */
     var playingKey by mutableStateOf<String?>(null)
 
-    fun toggleUrl(key: String, url: String) {
+    fun toggleUrl(key: String, url: String, label: String = "") {
         val wasThis = playingKey == key
         stop()
         if (wasThis) return
@@ -159,6 +166,7 @@ class TrackPlayer(private val ctx: Context) {
             m.setOnErrorListener { _, _, _ -> stop(); true }
             m.prepareAsync()
             mp = m
+            title = label
             playingKey = key
         } catch (_: Exception) {
             stop()
@@ -171,5 +179,6 @@ class TrackPlayer(private val ctx: Context) {
         mp = null
         current = null
         playingKey = null
+        title = ""
     }
 }

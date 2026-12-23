@@ -249,7 +249,7 @@ private fun ReviewBlock() {
     var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
     var showAlbums by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
-    val player = remember { TrackPlayer(ctx) }
+    val player = remember { TrackPlayer.get(ctx) }
     DisposableEffect(Unit) { onDispose { player.stop() } }
 
     iconTarget?.let { f ->
@@ -572,14 +572,17 @@ fun Screen(vm: MainViewModel) {
             )
         },
         bottomBar = {
-            if (!wide) NavigationBar {
-                NAV.forEachIndexed { i, label ->
-                    NavigationBarItem(
-                        selected = tab == i,
-                        onClick = { tab = i; history = false },
-                        icon = { Icon(navIcon(i), contentDescription = null) },
-                        label = { Text(label) }
-                    )
+            Column {
+                MiniPlayerBar()
+                if (!wide) NavigationBar {
+                    NAV.forEachIndexed { i, label ->
+                        NavigationBarItem(
+                            selected = tab == i,
+                            onClick = { tab = i; history = false },
+                            icon = { Icon(navIcon(i), contentDescription = null) },
+                            label = { Text(label) }
+                        )
+                    }
                 }
             }
         }
@@ -611,6 +614,23 @@ fun Screen(vm: MainViewModel) {
         }
       }
     }
+    }
+}
+
+/** Small bar shown while a preview is playing, so it can be stopped from any tab. */
+@Composable
+private fun MiniPlayerBar() {
+    val player = TrackPlayer.get(LocalContext.current)
+    if (player.playingKey == null && player.current == null) return
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "▶  " + player.title.ifBlank { "Playing" }, Modifier.weight(1f),
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            TextButton(onClick = { player.stop() }) { Text("Stop") }
+        }
     }
 }
 

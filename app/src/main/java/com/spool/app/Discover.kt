@@ -249,8 +249,7 @@ internal fun DetailDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val chosen = remember { mutableStateListOf<Int>() }
     val isFeed = kind == "feed"
-    val player = remember { TrackPlayer(ctx) }
-    DisposableEffect(Unit) { onDispose { player.stop() } }
+    val player = remember { TrackPlayer.get(ctx) }
     Saved.load(ctx)
     LaunchedEffect(ref) {
         loading = true
@@ -322,12 +321,12 @@ internal fun DetailDialog(
                                 else Text("${i + 1}.", Modifier.width(32.dp), style = MaterialTheme.typography.bodySmall)
                                 Text(t.title, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                                 if (!isFeed && t.seconds > 0) Text(len(t.seconds), style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { player.toggleUrl(t.url, t.url) }) { Text(if (player.playingKey == t.url) "■" else "▶") }
+                                TextButton(onClick = { player.toggleUrl(t.url, t.url, t.title) }) { Text(if (player.playingKey == t.url) "■" else "▶") }
                             }
                         }
                     }
                     val directUrl = WebAudio.direct(ref)
-                    if (cur == null && directUrl != null && !loading) OutlinedButton(onClick = { player.toggleUrl(directUrl, directUrl) }) {
+                    if (cur == null && directUrl != null && !loading) OutlinedButton(onClick = { player.toggleUrl(directUrl, directUrl, title) }) {
                         Text(if (player.playingKey == directUrl) "■ Stop preview" else "▶ Preview")
                     }
                     if ((cur == null || cur.description.isBlank()) && !loading) {

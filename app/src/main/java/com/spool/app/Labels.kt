@@ -83,6 +83,35 @@ object Labels {
         "Minimal" to { s: Style -> s.copy(bg = 7, fit = 1, lightText = false, frame = 0) }
     )
 
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("label_designs", Context.MODE_PRIVATE)
+
+    /** Remembers how a playlist's label was styled (not the picture), plus the last sheet settings. */
+    fun saveDesign(ctx: Context, st: Style) {
+        if (st.title.isBlank()) return
+        prefs(ctx).edit().putString("s:" + st.title.trim().lowercase(),
+            listOf(st.textPos, if (st.lightText) 1 else 0, st.bg, st.fit, st.frame, st.zoom, st.panX, st.panY).joinToString(",")).apply()
+    }
+
+    fun loadDesign(ctx: Context, title: String): Style {
+        val base = Style(title)
+        val p = prefs(ctx).getString("s:" + title.trim().lowercase(), null)?.split(",") ?: return base
+        return runCatching {
+            base.copy(
+                textPos = p[0].toInt(), lightText = p[1] == "1", bg = p[2].toInt(), fit = p[3].toInt(), frame = p[4].toInt(),
+                zoom = p[5].toFloat(), panX = p[6].toFloat(), panY = p[7].toFloat()
+            )
+        }.getOrDefault(base)
+    }
+
+    fun saveSheet(ctx: Context, s: Sheet) {
+        prefs(ctx).edit().putString("sheet", listOf(s.paper, s.small, s.guides, s.rounded, s.bleed).joinToString(",")).apply()
+    }
+
+    fun loadSheet(ctx: Context): Sheet {
+        val p = prefs(ctx).getString("sheet", null)?.split(",") ?: return Sheet()
+        return runCatching { Sheet(p[0].toInt(), p[1].toBoolean(), p[2].toBoolean(), p[3].toBoolean(), p[4].toBoolean()) }.getOrDefault(Sheet())
+    }
+
     /** Size the picture is drawn at inside a w x h label. */
     fun pictureSize(cover: Bitmap, w: Float, h: Float, st: Style): Pair<Float, Float> {
         val base = if (st.fit == 0) maxOf(w / cover.width, h / cover.height) * st.zoom else minOf(w / cover.width, h / cover.height)
@@ -230,9 +259,10 @@ class LabelSource(val title: String, val coverUrl: String?)
 internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var slots by remember { mutableStateOf(sources.map { Labels.Slot(Labels.Style(it.title), null, null) }) }
+    var slots by remember { mutableStateOf(sources.map { Labels.Slot(Labels.loadDesign(ctx, it.title), null, null) }) }
     var sel by remember { mutableStateOf(0) }
-    var sheet by remember { mutableStateOf(Labels.Sheet()) }
+    var sheet by remember { mutableStateOf(Labels.loadSheet(ctx)) }
+    var page by remember { mutableStateOf(0) }
     var tab by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -267,6 +297,8 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
         scope.launch {
             try {
                 val name = slots.firstOrNull()?.style?.title.orEmpty()
+                slots.forEach { Labels.saveDesign(ctx, it.style) }
+                Labels.saveSheet(ctx, sheet)
                 val f = withContext(Dispatchers.IO) { Labels.pdf(ctx, slots, sheet, if (slots.size > 1) "Labels" else name) }
                 then(f)
             } catch (e: Exception) {
@@ -318,7 +350,9 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                             TextButton(onClick = {
                                 if (cur != null) {
                                     val fill = if (slots.size % perPage == 0) slots.size + perPage else ((slots.size + perPage - 1) / perPage) * perPage
-                                    slots = slots + List(fill - slots.size) { slots[sel] }
+                                    val base = slots
+                                    // one label: repeat it. Several: cycle through all of them
+                                    slots = slots + List(fill - base.size) { if (base.size == 1) base[sel] else base[it % base.size] }
                                 }
                             }) { Text("Fill the sheet") }
                             TextButton(onClick = {
@@ -454,6 +488,40 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                                 }
                             }
                             else -> {
+                                val pages = maxOf(1, (slots.size + perPage - 1) / perPage)
+                                val pg = page.coerceIn(0, pages - 1)
+                                if (pages > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    (0 until pages).forEach { i ->
+                                        FilterChip(selected = pg == i, onClick = { page = i }, label = { Text("Page ${i + 1}") })
+                                    }
+                                }
+                                val ratio = if (sheet.paper == 1) 612f / 792f else 595f / 842f
+                                Column(
+                                    Modifier.fillMaxWidth(0.8f).aspectRatio(ratio).shadow(4.dp)
+                                        .background(androidx.compose.ui.graphics.Color.White).padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    for (r in 0 until 3) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f, fill = false)) {
+                                        for (c in 0 until 3) {
+                                            val idx = pg * perPage + r * 3 + c
+                                            val sl = slots.getOrNull(idx)
+                                            val cellMod = Modifier.weight(1f).aspectRatio(Labels.CARD_W / Labels.CARD_H)
+                                            if (sl != null) {
+                                                val t = remember(sl, sheet.rounded) {
+                                                    Labels.preview(sl.cover, sl.style, Labels.Sheet(rounded = sheet.rounded), 120).asImageBitmap()
+                                                }
+                                                Image(
+                                                    t, contentDescription = "Label ${idx + 1}",
+                                                    modifier = cellMod.border(if (idx == sel) 2.dp else 0.dp, if (idx == sel) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent)
+                                                        .clickable { sel = idx }
+                                                )
+                                            } else Box(cellMod.border(1.dp, androidx.compose.ui.graphics.Color(0xFFCCCCCC)))
+                                        }
+                                    }
+                                }
+                                val empty = pages * perPage - slots.size
+                                Hint(if (empty > 0) "$empty empty slot${if (empty == 1) "" else "s"} on the last page. Use Fill the sheet above to use them." else "Every slot is used. Tap a label to edit it.")
                                 Text("Paper", style = MaterialTheme.typography.titleSmall)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     FilterChip(selected = sheet.paper == 0, onClick = { sheet = sheet.copy(paper = 0) }, label = { Text("A4") })

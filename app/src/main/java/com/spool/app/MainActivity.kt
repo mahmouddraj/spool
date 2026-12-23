@@ -591,15 +591,14 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var menuFor by remember { mutableStateOf<String?>(null) }
     var askAutoIcons by remember { mutableStateOf(false) }
     var showLabel by remember { mutableStateOf(false) }
-    val player = remember { TrackPlayer(ctx) }
-    DisposableEffect(Unit) { onDispose { player.stop() } }
+    val player = remember { TrackPlayer.get(ctx) }
     fun play(t: YotoTrackRow) {
         if (player.playingKey == t.key) { player.stop(); return }
         scope.launch(Dispatchers.IO) {
             try {
                 val url = Yoto.playUrl(ctx, p.cardId, t.key)
                 withContext(Dispatchers.Main) {
-                    if (url != null) player.toggleUrl(t.key, url) else err = "Yoto didn't give a link to play this track."
+                    if (url != null) player.toggleUrl(t.key, url, t.title) else err = "Yoto didn't give a link to play this track."
                 }
             } catch (e: Exception) {
                 err = e.message
