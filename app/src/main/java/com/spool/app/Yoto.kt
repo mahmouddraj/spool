@@ -128,6 +128,9 @@ private class UriBody(
 
 /** Yoto login (OAuth + PKCE) and MYO playlist upload. See https://yoto.dev */
 object Yoto {
+    /** True after Yoto turned down our saved login, so the app can ask the person to reconnect. */
+    var expired by mutableStateOf(false)
+
     private const val AUTH = "https://login.yotoplay.com"
     private const val API = "https://api.yotoplay.com"
     const val REDIRECT = "spool://callback"
@@ -210,7 +213,7 @@ object Yoto {
         httpClient.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) {
-                if (r.code in 400..403 && fields.any { it.second == "refresh_token" }) logout(ctx)
+                if (r.code in 400..403 && fields.any { it.second == "refresh_token" }) { logout(ctx); expired = true }
                 error("Yoto login failed (${r.code}): ${text.take(200)}")
             }
             val j = JSONObject(text)

@@ -360,6 +360,10 @@ class SpoolService : Service() {
         s.startedMs = System.currentTimeMillis()
         s.review = false
         if (s.fileUri == null && s.link.isBlank() && s.queue.isNotEmpty()) s.link = s.queue.removeAt(0)
+        // If Android kills the app mid-download, this lets the next launch offer to start again
+        getSharedPreferences("prefs", 0).edit().apply {
+            if (s.fileUri == null && s.link.startsWith("http")) putString("interrupted_link", s.link) else remove("interrupted_link")
+        }.apply()
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spool:spool")
             .apply { acquire(6 * 60 * 60 * 1000L) }
@@ -613,10 +617,12 @@ class SpoolService : Service() {
             finalText = "Cancelled"
         } catch (e: Throwable) {
             Diag.error("spool", e)
+            AudioSource.noteFailure(applicationContext, e)
             runLinks.forEach { if (it !in s.failed) s.failed.add(it) }
             s.message = Friendly.of(e, "Something went wrong")
             finalText = s.message!!
         } finally {
+            getSharedPreferences("prefs", 0).edit().remove("interrupted_link").apply()
             s.busy = false
             if (!handedOff) s.startedMs = 0L
             wakeLock?.let { if (it.isHeld) it.release() }

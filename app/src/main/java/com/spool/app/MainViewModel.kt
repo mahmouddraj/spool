@@ -45,6 +45,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 Yoto.handleCallback(getApplication(), uri)
                 yotoLoggedIn = true
+                Yoto.expired = false
                 yotoNote = "Logged in to Yoto"
             } catch (e: Exception) {
                 yotoNote = Friendly.of(e, "Yoto login failed")

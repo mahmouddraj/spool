@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -101,13 +102,21 @@ object Follows {
         schedule(ctx)
     }
 
+    /** How often Auto-add checks, in hours. */
+    fun hours(ctx: Context): Int = prefs(ctx).getInt("hours", 6)
+
+    fun setHours(ctx: Context, h: Int) {
+        prefs(ctx).edit().putInt("hours", h).apply()
+        schedule(ctx)
+    }
+
     fun schedule(ctx: Context) {
         val wm = WorkManager.getInstance(ctx)
         if (list.isEmpty()) {
             wm.cancelUniqueWork("follows")
             return
         }
-        val req = PeriodicWorkRequestBuilder<FollowWorker>(6, TimeUnit.HOURS)
+        val req = PeriodicWorkRequestBuilder<FollowWorker>(hours(ctx).toLong(), TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(if (Net.wifiOnly(ctx)) NetworkType.UNMETERED else NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build())
             .build()
         wm.enqueueUniquePeriodicWork("follows", ExistingPeriodicWorkPolicy.UPDATE, req)
@@ -261,7 +270,10 @@ object Follows {
 class FollowWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params) {
     override fun doWork(): Result {
         val ctx = applicationContext
-        if (!Yoto.isLoggedIn(ctx)) return Result.success()
+        if (!Yoto.isLoggedIn(ctx)) {
+            if (Yoto.expired) notify(ctx, "Your Yoto login expired. Open Spool and tap Reconnect so Auto-add can carry on.")
+            return Result.success()
+        }
         // Don't compete with something the person is doing right now
         if (YotoState.busy || SpoolState.busy) return Result.retry()
         Follows.load(ctx)
@@ -282,6 +294,7 @@ class FollowWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
             f.lastRun = System.currentTimeMillis()
         }
         Follows.save(ctx)
+        if (Yoto.expired) notify(ctx, "Your Yoto login expired. Open Spool and tap Reconnect so Auto-add can carry on.")
         return Result.success()
     }
 
@@ -343,7 +356,7 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Hint(
             "Follow a YouTube playlist, Spotify playlist or podcast and Spool adds new items to a Yoto playlist for you, " +
-                "checking about every 6 hours. It needs your phone on, with battery saving not blocking Spool."
+                "checking on a schedule you choose below. It needs your phone on, with battery saving not blocking Spool."
         )
         Section("Follow a playlist") {
             OutlinedTextField(
@@ -375,6 +388,16 @@ internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
             ) { Text(if (busy) "Reading the playlist…" else "Follow") }
             note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Hint("Items already in it now are ignored. Only new ones are added.")
+        }
+
+        if (Follows.list.isNotEmpty()) Section("How often to check") {
+            var h by remember { mutableStateOf(Follows.hours(ctx)) }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1 to "Every hour", 6 to "Every 6 hours", 12 to "Twice a day", 24 to "Daily").forEach { (v, label) ->
+                    FilterChip(selected = h == v, onClick = { h = v; Follows.setHours(ctx, v) }, label = { Text(label) })
+                }
+            }
+            Hint("Android may check a little later than this to save battery. It keeps working after a restart.")
         }
 
         if (Follows.list.any { Follows.isFeed(it.link) }) Section("Search my shows") {

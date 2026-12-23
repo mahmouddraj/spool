@@ -694,6 +694,33 @@ private fun MainShell(vm: MainViewModel) {
         withContext(Dispatchers.IO) { try { UpdateUi.release = Updater.check(ctx) } catch (_: Exception) { } }
     }
     UpdateDialog()
+    if (Yoto.expired) {
+        LaunchedEffect(Unit) { vm.yotoLogout() }
+        AlertDialog(
+            onDismissRequest = { Yoto.expired = false },
+            title = { Text("Reconnect to Yoto") },
+            text = { Text("Yoto signed you out, so Spool can't add playlists until you connect again. Your playlists and settings are safe.") },
+            confirmButton = { TextButton(onClick = { Yoto.expired = false; vm.yotoLogin() }) { Text("Reconnect") } },
+            dismissButton = { TextButton(onClick = { Yoto.expired = false }) { Text("Later") } }
+        )
+    }
+    var interrupted by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getString("interrupted_link", null)) }
+    interrupted?.let { link ->
+        if (!SpoolState.busy) AlertDialog(
+            onDismissRequest = { ctx.getSharedPreferences("prefs", 0).edit().remove("interrupted_link").apply(); interrupted = null },
+            title = { Text("Spool was interrupted") },
+            text = { Text("Android closed Spool while it was working on:\n" + link.removePrefix("https://").removePrefix("www.").take(80) + "\n\nStart it again?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    ctx.getSharedPreferences("prefs", 0).edit().remove("interrupted_link").apply()
+                    SpoolState.link = link; SpoolState.fileUri = null; tab = 1; interrupted = null
+                }) { Text("Start again") }
+            },
+            dismissButton = {
+                TextButton(onClick = { ctx.getSharedPreferences("prefs", 0).edit().remove("interrupted_link").apply(); interrupted = null }) { Text("No thanks") }
+            }
+        )
+    }
     LaunchedEffect(vm.pendingSpool) {
         if (vm.pendingSpool) {
             tab = 1
@@ -1619,7 +1646,8 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
             LaunchedEffect(Unit) {
                 version = withContext(Dispatchers.IO) { runCatching { AudioSource.version(ctx) }.getOrDefault("not loaded yet") }
             }
-            Hint("Version $version. It updates itself when a download fails, since YouTube changes often.")
+            Hint("Version $version. Spool checks once a week, and again whenever a download fails because YouTube changed.")
+            Hint("Last check: " + AudioSource.lastCheckInfo(ctx))
             OutlinedButton(
                 enabled = !checking,
                 onClick = {
@@ -1669,7 +1697,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                 OutlinedButton(onClick = {
                     clipboard.setText(AnnotatedString(Diag.report(ctx)))
                     copied = true
-                }) { Text(if (copied) "Copied" else "Copy report") }
+                }) { Text(if (copied) "Copied" else "Copy debug info") }
                 OutlinedButton(onClick = {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, Diag.report(ctx))

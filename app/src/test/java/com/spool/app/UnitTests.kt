@@ -37,4 +37,12 @@ class UnitTests {
     @Test fun friendlyFallbackKeepsFirstLine() {
         assertEquals("Something odd", Friendly.of(RuntimeException("Something odd\nsecond line")))
     }
+
+    @Test fun friendlyYouTubeChanged() {
+        assertTrue(Friendly.of(RuntimeException("ERROR: [youtube] abc: Unable to extract nsig function")).contains("downloader needs an update"))
+    }
+
+    @Test fun friendlyYoutube403IsNotYotoLogin() {
+        assertTrue(Friendly.of(RuntimeException("unable to download video data: HTTP Error 403: Forbidden youtube")).contains("YouTube changed"))
+    }
 }

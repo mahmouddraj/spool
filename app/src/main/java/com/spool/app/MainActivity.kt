@@ -110,6 +110,12 @@ class MainActivity : ComponentActivity() {
         SpoolState.loadPrefs(this)
         Follows.load(this)
         Follows.schedule(this)
+        androidx.work.WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "downloader-update", androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+            androidx.work.PeriodicWorkRequestBuilder<DownloaderWorker>(7, java.util.concurrent.TimeUnit.DAYS)
+                .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build()
+        )
+        Thread { Cleanup.run(applicationContext) }.start()
         setContent { AppTheme { Screen(vm) } }
     }
 

@@ -230,6 +230,9 @@ object Friendly {
             "private video" in m || "video unavailable" in m || "this video is not available" in m || "has been removed" in m ->
                 "That video is private or no longer available."
             "unsupported url" in m -> "Spool can't read that kind of link."
+            "unable to extract" in m || "nsig" in m || "signature extraction" in m || "requested format is not available" in m ||
+                ("http error 403" in m && ("youtube" in m || "googlevideo" in m)) ->
+                "YouTube changed how it works, so the downloader needs an update. Spool is fetching one. Try again in a minute, or check Settings, YouTube downloader."
             "sign in to confirm" in m || "confirm you" in m && "bot" in m -> "YouTube asked for a sign-in. Try again later, or try a different link."
             "no space left" in m || "enospc" in m -> "Your phone is out of storage. Free some space and try again."
             Regex("\\b(401|403)\\b").containsMatchIn(m) && "yoto" in m || "unauthorized" in m ->
@@ -275,6 +278,21 @@ object LiveNet {
                 override fun onAvailable(network: android.net.Network) { online = true }
                 override fun onLost(network: android.net.Network) { online = false }
             })
+        }
+    }
+}
+
+
+/** Removes leftovers from downloads and conversions that are over a day old. */
+object Cleanup {
+    private val DIRS = listOf("dl", "follow", "spool", "processed", "updates", "labels")
+
+    fun run(ctx: Context) {
+        if (SpoolState.busy || YotoState.busy) return
+        val cutoff = System.currentTimeMillis() - 24 * 3600_000L
+        DIRS.forEach { name ->
+            val dir = java.io.File(ctx.cacheDir, name)
+            dir.listFiles()?.forEach { f -> if (f.lastModified() < cutoff) runCatching { f.deleteRecursively() } }
         }
     }
 }

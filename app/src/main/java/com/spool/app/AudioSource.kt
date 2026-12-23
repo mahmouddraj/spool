@@ -6,6 +6,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import okhttp3.OkHttpClient
 import java.io.File
+import androidx.work.Worker
+import androidx.work.WorkerParameters
 
 val httpClient: OkHttpClient by lazy { OkHttpClient() }
 
@@ -25,12 +27,38 @@ object AudioSource {
         // Pull the newest yt-dlp so YouTube changes don't break us
         try {
             YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
-            lastUpdateMs = System.currentTimeMillis()
+            noteUpdated(ctx)
         } catch (_: Exception) {
         }
     }
 
     private var lastUpdateMs = 0L
+
+    private fun noteUpdated(ctx: Context) {
+        lastUpdateMs = System.currentTimeMillis()
+        ctx.getSharedPreferences("prefs", 0).edit()
+            .putLong("ytdlp_checked", lastUpdateMs)
+            .putString("ytdlp_version", runCatching { YoutubeDL.getInstance().version(ctx) }.getOrNull() ?: "unknown")
+            .apply()
+    }
+
+    /** Version and time of the last downloader check, for the Settings screen and the support report. No network. */
+    fun lastCheckInfo(ctx: Context): String {
+        val p = ctx.getSharedPreferences("prefs", 0)
+        val at = p.getLong("ytdlp_checked", 0L)
+        val v = p.getString("ytdlp_version", null)
+        return if (at == 0L) "not checked yet" else "${v ?: "unknown"}, checked ${java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.getDefault()).format(java.util.Date(at))}"
+    }
+
+    private val BROKEN = Regex("unable to extract|nsig|signature extraction|requested format is not available|http error 403|unable to download (video|webpage)", RegexOption.IGNORE_CASE)
+
+    /** A download failed in a way that usually means YouTube changed. Update the downloader in the background, at most every 6 hours. */
+    fun noteFailure(ctx: Context, e: Throwable) {
+        if (!BROKEN.containsMatchIn(e.message.orEmpty())) return
+        val last = ctx.getSharedPreferences("prefs", 0).getLong("ytdlp_checked", 0L)
+        if (System.currentTimeMillis() - last < 6 * 3600_000L) return
+        Thread { runCatching { updateNow(ctx.applicationContext) } }.start()
+    }
 
     /** Installed yt-dlp version, for the Settings screen. */
     fun version(ctx: Context): String {
@@ -44,7 +72,7 @@ object AudioSource {
         init(ctx)
         val before = version(ctx)
         YoutubeDL.getInstance().updateYoutubeDL(ctx, YoutubeDL.UpdateChannel.STABLE)
-        lastUpdateMs = System.currentTimeMillis()
+        noteUpdated(ctx)
         val after = version(ctx)
         return if (after != before) "Updated to $after" else "Already up to date ($after)"
     }
@@ -145,5 +173,14 @@ object AudioSource {
         }
         return dir.listFiles()?.firstOrNull { it.extension in AUDIO_EXT }
             ?: error("No audio downloaded")
+    }
+}
+
+
+/** Once a week, in the background, so the YouTube downloader is current before it's needed. */
+class DownloaderWorker(ctx: android.content.Context, params: WorkerParameters) : Worker(ctx, params) {
+    override fun doWork(): Result {
+        runCatching { AudioSource.updateNow(applicationContext) }.onFailure { Diag.error("downloader update", it) }
+        return Result.success()
     }
 }

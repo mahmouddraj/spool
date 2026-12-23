@@ -59,6 +59,7 @@ object Diag {
         appendLine("Spool report")
         appendLine("Build ${Updater.installedCode(ctx)} · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("Yoto: ${if (Yoto.isLoggedIn(ctx)) "logged in" else "not logged in"} · staged tracks: ${YotoState.files.size}")
+        appendLine("YouTube downloader: ${AudioSource.lastCheckInfo(ctx)}${if (Yoto.expired) " · Yoto login expired" else ""}")
         appendLine("Busy: spool=${SpoolState.busy} upload=${YotoState.busy}")
         listOfNotNull(SpoolState.message, YotoState.message?.takeIf { !YotoState.success })
             .forEach { appendLine("Message: $it") }
