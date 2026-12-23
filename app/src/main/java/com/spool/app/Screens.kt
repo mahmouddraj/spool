@@ -928,8 +928,16 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                         value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
                         label = { Text("Yoto client ID") }, singleLine = true, modifier = Modifier.fillMaxWidth()
                     )
-                    Hint("Get a client ID at dashboard.yoto.dev and add ${Yoto.REDIRECT} as an allowed callback URL." +
-                        if (Yoto.hasBuiltInId) " Leave this as it is to use the one built into Spool." else "")
+                    val clip = LocalClipboardManager.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { clip.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { vm.yotoClientId = it } }) { Text("Paste ID") }
+                        OutlinedButton(onClick = {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://dashboard.yoto.dev")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }) { Text("Open Yoto dashboard") }
+                    }
+                    Hint("One-time setup: 1) Open the Yoto dashboard and create an app (public client). 2) Add the callback address below as an allowed callback. 3) Copy its Client ID and tap Paste ID.")
+                    OutlinedButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(Yoto.REDIRECT)) }) { Text("Copy callback address") }
+                    Hint(Yoto.REDIRECT + if (Yoto.hasBuiltInId) "\nLeave the ID as it is to use the one built into Spool." else "")
                 }
             }
             vm.yotoNote?.let { Hint(it) }
