@@ -35,6 +35,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.filled.Close
@@ -733,7 +734,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         pair.forEach { st ->
                             val bytes: ByteArray = remember(title, st) { CoverArt.generate(title, st) }
-                            val bmp = remember(bytes) { androidx.compose.ui.graphics.asImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) }
+                            val bmp = remember(bytes) { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap() }
                             androidx.compose.foundation.Image(
                                 bmp, contentDescription = "Cover style ${st + 1}",
                                 modifier = Modifier.weight(1f).aspectRatio(1f).clickable {
