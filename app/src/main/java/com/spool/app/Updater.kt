@@ -20,19 +20,23 @@ object Updater {
 
     /** Returns the newest release if it is newer than this install, else null. Blocking. */
     fun check(ctx: Context): Release? {
-        val req = Request.Builder()
-            .url("https://api.github.com/repos/$REPO/releases?per_page=20")
-            .header("Accept", "application/vnd.github+json")
-            .build()
-        val arr = httpClient.newCall(req).execute().use {
-            if (!it.isSuccessful) return null
-            org.json.JSONArray(it.body!!.string())
-        }
+        // The release list can lag behind a new release by several minutes, so also ask for "latest", which is fresh
+        fun get(url: String) = httpClient.newCall(
+            Request.Builder().url(url).header("Accept", "application/vnd.github+json").header("Cache-Control", "no-cache").build()
+        ).execute().use { if (it.isSuccessful) it.body!!.string() else null }
+        val bust = System.currentTimeMillis()
+        val arr = org.json.JSONArray()
+        runCatching { get("https://api.github.com/repos/$REPO/releases?per_page=20&t=$bust")?.let { b -> org.json.JSONArray(b) } }
+            .getOrNull()?.let { a -> for (i in 0 until a.length()) arr.put(a.getJSONObject(i)) }
+        runCatching { get("https://api.github.com/repos/$REPO/releases/latest?t=$bust")?.let { b -> org.json.JSONObject(b) } }
+            .getOrNull()?.let { arr.put(it) }
+        if (arr.length() == 0) return null
         val installed = installedCode(ctx)
         // Tags look like "build-42"; the number is the app's versionCode
         val newer = (0 until arr.length()).map { arr.getJSONObject(it) }
             .mapNotNull { o -> o.optString("tag_name").removePrefix("build-").toLongOrNull()?.let { it to o } }
             .filter { it.first > installed && !it.second.optBoolean("draft") }
+            .distinctBy { it.first }
             .sortedByDescending { it.first }
         val (code, latest) = newer.firstOrNull() ?: return null
 
