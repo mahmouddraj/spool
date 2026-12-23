@@ -319,7 +319,8 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         if (vm.yotoLoggedIn && lib.playlists.isEmpty()) refresh()
     }
 
-    open?.let { p ->
+    val twoPane = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 700
+    if (!twoPane) open?.let { p ->
         PlaylistDialog(p, onAdd = {
             YotoState.target = p
             open = null
@@ -438,7 +439,8 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         onDismiss = { showMerge = false }
     )
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("My playlists (${lib.playlists.size})", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             TextButton(onClick = { refresh() }, enabled = !lib.loading) {
@@ -508,6 +510,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     ),
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
+                        else if (twoPane && open?.cardId == p.cardId) MaterialTheme.colorScheme.secondaryContainer
                         else MaterialTheme.colorScheme.surfaceVariant
                     )
                 ) {
@@ -552,6 +555,19 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             }
         }
     }
+    if (twoPane) Box(Modifier.weight(1.3f).fillMaxHeight()) {
+        val cur = open
+        if (cur == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Hint("Select a playlist to see and edit its tracks.")
+        } else key(cur.cardId) {
+            PlaylistDialog(cur, onAdd = {
+                YotoState.target = cur
+                open = null
+                goToYoto()
+            }, onChanged = { refresh() }, embedded = true) { open = null }
+        }
+    }
+    }
 }
 
 @Composable
@@ -572,7 +588,7 @@ internal fun TextPromptDialog(title: String, initial: String, onDone: (String) -
 }
 
 @Composable
-internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> Unit, onDismiss: () -> Unit) {
+internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> Unit, embedded: Boolean = false, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var tracks by remember { mutableStateOf<List<YotoTrackRow>?>(null) }
@@ -718,11 +734,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
         }) { showAlbums = false }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.96f).fillMaxHeight(0.88f),
-            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
-        ) {
+    DialogOrPane(embedded, onDismiss) {
             Box {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -885,7 +897,18 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
             }
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter))
             }
-        }
+    }
+}
+
+/** A pop-up on a phone, or a plain panel when there is room to show it beside the list. */
+@Composable
+private fun DialogOrPane(embedded: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    if (embedded) Surface(Modifier.fillMaxSize(), shape = MaterialTheme.shapes.large, tonalElevation = 2.dp) { content() }
+    else Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            Modifier.widthIn(max = 640.dp).fillMaxWidth(0.96f).fillMaxHeight(0.88f),
+            shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
+        ) { content() }
     }
 }
 
