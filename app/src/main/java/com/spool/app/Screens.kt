@@ -239,6 +239,10 @@ private fun SpoolProgress(onCancel: () -> Unit) {
             }
         }
         Text(text, style = MaterialTheme.typography.bodyMedium)
+        if (overall > 0.08f && elapsed > 10_000) {
+            val left = (elapsed * (1 - overall) / overall / 60_000.0)
+            Hint(if (left < 1) "Less than a minute left" else "About ${Math.ceil(left).toInt()} min left")
+        }
         if (within < 0f) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         else LinearProgressIndicator(progress = { within.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
@@ -620,6 +624,20 @@ private fun MainShell(vm: MainViewModel) {
     LaunchedEffect(tab) { LibSel.ids.clear() }
     val snackbar = Snack.host
     val y = YotoState
+    LaunchedEffect(Unit) { Net.start(ctx) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var wasBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(y.busy) {
+        if (wasBusy && !y.busy && y.success) {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            if (ctx.getSharedPreferences("prefs", 0).getBoolean("chime", false)) runCatching {
+                android.media.RingtoneManager.getRingtone(
+                    ctx, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+                ).play()
+            }
+        }
+        wasBusy = y.busy
+    }
     LaunchedEffect(y.message, y.success, y.busy) {
         val msg = y.message
         if (msg != null && y.success && !y.busy) {
@@ -667,6 +685,8 @@ private fun MainShell(vm: MainViewModel) {
                                 DropdownMenuItem(text = { Text("Rename") }, onClick = { more = false; LibSel.action = 1 })
                                 if (LibSel.ids.size >= 2) DropdownMenuItem(text = { Text("Merge") }, onClick = { more = false; LibSel.action = 2 })
                                 DropdownMenuItem(text = { Text("Make labels") }, onClick = { more = false; LibSel.action = 4 })
+                                DropdownMenuItem(text = { Text("Select all") }, onClick = { more = false; LibSel.action = 5 })
+                                DropdownMenuItem(text = { Text("Invert selection") }, onClick = { more = false; LibSel.action = 6 })
                             }
                         }
                         IconButton(onClick = { LibSel.action = 3 }, enabled = !LibSel.busy) {
@@ -685,6 +705,13 @@ private fun MainShell(vm: MainViewModel) {
         },
         bottomBar = {
             Column {
+                if (!Net.online) Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "You're offline. Downloads and uploads need a connection.",
+                        Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
                 MiniPlayerBar()
                 if (!wide) NavigationBar {
                     NAV.forEachIndexed { i, label ->
@@ -876,6 +903,8 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                             "${i + 1}. " + l.removePrefix("https://").removePrefix("www."),
                             Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall
                         )
+                        if (i > 0) TextButton(onClick = { s.queue.add(i - 1, s.queue.removeAt(i)) }, enabled = !s.busy, modifier = Modifier.semantics { contentDescription = "Move up" }) { Text("↑") }
+                        if (i < s.queue.size - 1) TextButton(onClick = { s.queue.add(i + 1, s.queue.removeAt(i)) }, enabled = !s.busy, modifier = Modifier.semantics { contentDescription = "Move down" }) { Text("↓") }
                         TextButton(onClick = { s.queue.removeAt(i) }, enabled = !s.busy) { Text("Remove") }
                     }
                 }
@@ -1032,9 +1061,27 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
         if (!vm.yotoLoggedIn) "Connect your Yoto account in Settings to continue."
         else "Paste a link or choose audio files to continue."
     )
+    var dupeDate by remember { mutableStateOf<Long?>(null) }
+    fun startSpool() {
+        Spooled.record(ctx, (if (s.fileUri == null) listOf(s.link) else emptyList()) + s.queue.toList())
+        SpoolService.start(ctx)
+    }
+    dupeDate?.let { t ->
+        AlertDialog(
+            onDismissRequest = { dupeDate = null },
+            title = { Text("Already added?") },
+            text = { Text("You spooled this link on ${java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(t))}. Add it again?") },
+            confirmButton = { TextButton(onClick = { dupeDate = null; startSpool() }) { Text("Add again") } },
+            dismissButton = { TextButton(onClick = { dupeDate = null }) { Text("Cancel") } }
+        )
+    }
+    if (showGo && !Net.online) Hint("You're offline. Connect to the internet to continue.")
     if (showGo) Button(
-        onClick = { SpoolService.start(ctx) },
-        enabled = canGo,
+        onClick = {
+            val past = if (s.fileUri == null && s.link.isNotBlank()) Spooled.whenAdded(ctx, s.link) else null
+            if (past != null) dupeDate = past else startSpool()
+        },
+        enabled = canGo && Net.online,
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
     ) {
         Text(
@@ -1065,7 +1112,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                 // With a built-in ID the ID field stays hidden, and only appears if a login attempt fails
                 val loginFailed = vm.yotoNote?.let { it != "Logged in to Yoto" } == true
                 val advanced = !Yoto.hasBuiltInId || loginFailed
-                Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
+                Button(onClick = vm::yotoLogin, enabled = Net.online, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
                 if (advanced) {
                     OutlinedTextField(
                         value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
@@ -1133,6 +1180,17 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     Hint("Saves battery on OLED screens.")
                 }
                 Switch(checked = ThemePrefs.black, onCheckedChange = { ThemePrefs.setBlack(ctx, it) })
+            }
+        }
+
+        Section("When it's done") {
+            var chime by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getBoolean("chime", false)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Play a sound")
+                    Hint("A short sound when a playlist finishes uploading. The phone also buzzes once.")
+                }
+                Switch(checked = chime, onCheckedChange = { chime = it; ctx.getSharedPreferences("prefs", 0).edit().putBoolean("chime", it).apply() })
             }
         }
 
@@ -1318,6 +1376,9 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                 }
             }) { Text("Check for updates") }
             UpdateUi.note?.let { Hint(it) }
+            TextButton(onClick = {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/mahmouddraj/spool/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }) { Text("Release notes") }
         }
         Spacer(Modifier.height(8.dp))
     }

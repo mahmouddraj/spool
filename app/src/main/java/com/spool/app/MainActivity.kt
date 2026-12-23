@@ -212,6 +212,7 @@ internal fun IconPickerDialog(initialQuery: String, onPicked: (String, String) -
                     }, enabled = glyph.isNotBlank()) { Text("Make") }
                 }
                 note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (results.isNotEmpty() && query == initialQuery && initialQuery.isNotBlank()) Hint("Best matches for \"${initialQuery.take(40)}\" first")
                 LazyVerticalGrid(GridCells.Fixed(4), Modifier.height(320.dp)) {
                     gridItems(results) { ic ->
                         Column(
@@ -289,7 +290,7 @@ internal fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismi
     )
 }
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: () -> Unit) {
     val ctx = LocalContext.current
@@ -381,6 +382,8 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             2 -> showMerge = true
             3 -> deleteWithUndo()
             4 -> showLabels = true
+            5 -> { val all = lib.playlists.filter { it.cardId !in Snack.hidden }.map { it.cardId }; selected.clear(); selected.addAll(all) }
+            6 -> { val rest = lib.playlists.filter { it.cardId !in Snack.hidden && it.cardId !in selected }.map { it.cardId }; selected.clear(); selected.addAll(rest) }
         }
         LibSel.action = 0
     }
@@ -484,7 +487,16 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             ) { Text("Select ${dupes.values.sumOf { it.size - 1 }} duplicate(s)") }
             else if (lib.playlists.isNotEmpty()) Tip("library_select", "Press and hold a playlist to select several. You can then rename, merge, delete or make labels.")
         }
-        lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        if (selected.isNotEmpty()) {
+            val mb = selected.sumOf { lib.info[it]?.bytes ?: 0L } / 1_000_000.0
+            Hint("${selected.size} selected" + if (mb > 0) " · %s".format(if (mb >= 1000) "%.2f GB".format(mb / 1000) else "%.0f MB".format(mb)) else "")
+        }
+        lib.error?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { lib.error = null; refresh() }) { Text("Retry") }
+            }
+        }
         val visible = lib.playlists.filter { it.cardId !in Snack.hidden && (query.isBlank() || it.title.contains(query.trim(), ignoreCase = true)) }
         if (!lib.loading && lib.error == null && lib.playlists.isEmpty()) {
             OutlinedCard(Modifier.fillMaxWidth()) {
@@ -523,7 +535,10 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             3 -> visible.sortedBy { it.title.lowercase() }
             else -> visible
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = lib.loading, onRefresh = { refresh() }, modifier = Modifier.weight(1f)
+        ) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(ordered, key = { it.cardId }) { p ->
                 val isSel = p.cardId in selected
                 fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
@@ -577,6 +592,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     }
                 }
             }
+        }
         }
     }
     if (twoPane) Box(Modifier.weight(1.3f).fillMaxHeight()) {
@@ -653,6 +669,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     var askAutoIcons by remember { mutableStateOf(false) }
     var showLabel by remember { mutableStateOf(false) }
     var askSplit by remember { mutableStateOf(false) }
+    var showCoverStyles by remember { mutableStateOf(false) }
     val player = remember { TrackPlayer.get(ctx) }
     fun play(t: YotoTrackRow) {
         if (player.playingKey == t.key) { player.stop(); return }
@@ -706,6 +723,30 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     }
 
     if (showLabel) LabelDialog(listOf(LabelSource(title, coverUrl))) { showLabel = false }
+    if (showCoverStyles) AlertDialog(
+        onDismissRequest = { showCoverStyles = false },
+        title = { Text("Pick a cover style") },
+        confirmButton = { TextButton(onClick = { showCoverStyles = false }) { Text("Cancel") } },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (0..3).chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { st ->
+                            val bytes = remember(title, st) { CoverArt.generate(title, st) }
+                            val bmp = remember(bytes) { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size).asImageBitmap() }
+                            androidx.compose.foundation.Image(
+                                bmp, contentDescription = "Cover style ${st + 1}",
+                                modifier = Modifier.weight(1f).aspectRatio(1f).clickable {
+                                    showCoverStyles = false
+                                    edit(true) { coverUrl = Yoto.setPlaylistCover(ctx, p.cardId, bytes, "image/jpeg") }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    )
     if (askSplit) AlertDialog(
         onDismissRequest = { askSplit = false },
         title = { Text("Split this playlist?") },
@@ -785,6 +826,10 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                             DropdownMenuItem(
                                 text = { Text("Search album art") },
                                 onClick = { coverMenu = false; showAlbums = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Make one from the title") },
+                                onClick = { coverMenu = false; showCoverStyles = true }
                             )
                         }
                     }

@@ -230,3 +230,39 @@ object Friendly {
         }
     }
 }
+
+/** Links already turned into playlists, so a repeat can be flagged before it starts. */
+object Spooled {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("spooled", 0)
+    private fun key(link: String) = link.trim().removeSuffix("/")
+
+    fun whenAdded(ctx: Context, link: String): Long? =
+        prefs(ctx).getLong(key(link), 0L).takeIf { it > 0 }
+
+    fun record(ctx: Context, links: List<String>) {
+        val e = prefs(ctx).edit()
+        val now = System.currentTimeMillis()
+        links.filter { it.startsWith("http") }.forEach { e.putLong(key(it), now) }
+        e.apply()
+    }
+}
+
+/** Whether the phone has a network connection right now. */
+object Net {
+    var online by mutableStateOf(true)
+    private var started = false
+
+    fun start(ctx: Context) {
+        if (started) return
+        started = true
+        val cm = ctx.applicationContext.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        online = cm.getNetworkCapabilities(cm.activeNetwork)
+            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { online = true }
+                override fun onLost(network: android.net.Network) { online = false }
+            })
+        }
+    }
+}

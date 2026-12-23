@@ -135,6 +135,7 @@ object Discover {
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun DiscoverScreen(goToSpool: () -> Unit) {
     val ctx = LocalContext.current
@@ -171,8 +172,19 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
     )
     if (!twoPane) picked?.let { e -> detail(e, false) }
 
+    fun quick(e: DiscoverEntry) {
+        SpoolState.queue.add(e.ref)
+        if (e.image != null && !Regex("youtube\\.com|youtu\\.be").containsMatchIn(e.ref)) SpoolState.coverHints[e.ref] = e.image
+        Snack.scope.launch {
+            val r = Snack.host.showSnackbar("Added to your Spool queue", actionLabel = "Open Spool", duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) goToSpool()
+        }
+    }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = Discover.loading, onRefresh = { scope.launch { Discover.load(ctx, force = true) } }, modifier = Modifier.weight(1f)
+    ) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         OutlinedCard(Modifier.fillMaxWidth().clickable { showSearch = true }) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -183,11 +195,16 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         }
         if (Discover.loading && Discover.shelves.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
-        Discover.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        Discover.error?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { scope.launch { Discover.load(ctx, force = true) } }) { Text("Retry") }
+            }
+        }
 
-        if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList())) { e -> picked = e }
+        if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList()), { quick(it) }) { e -> picked = e }
         else if (!Discover.loading) Hint("Tap ♡ on any card to keep it here for later.")
-        Discover.shelves.forEach { ShelfRow(it) { e -> picked = e } }
+        Discover.shelves.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -197,6 +214,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         }
         Hint("Shelves only list children's audio from LibriVox, the Internet Archive and Apple's Kids & Family podcasts. Each card becomes a whole playlist. Check the licence on anything you put on a card.")
         Spacer(Modifier.height(8.dp))
+    }
     }
     if (twoPane) Box(Modifier.weight(1.1f).fillMaxHeight()) {
         val e = picked
@@ -225,7 +243,7 @@ private fun SkeletonShelf() {
 }
 
 @Composable
-private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
+private fun ShelfRow(shelf: Shelf, onQuick: (DiscoverEntry) -> Unit, onPick: (DiscoverEntry) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(shelf.title, style = MaterialTheme.typography.titleMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -239,6 +257,10 @@ private fun ShelfRow(shelf: Shelf, onPick: (DiscoverEntry) -> Unit) {
                             e.note, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2
                         )
+                        if (e.kind != "feed") TextButton(
+                            onClick = { onQuick(e) },
+                            modifier = Modifier.align(Alignment.End).semantics { contentDescription = "Add ${e.title} to the Spool queue" }
+                        ) { Text("+ Queue") }
                     }
                 }
             }
