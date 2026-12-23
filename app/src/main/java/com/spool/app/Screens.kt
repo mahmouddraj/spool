@@ -624,7 +624,7 @@ private fun MainShell(vm: MainViewModel) {
     LaunchedEffect(tab) { LibSel.ids.clear() }
     val snackbar = Snack.host
     val y = YotoState
-    LaunchedEffect(Unit) { Net.start(ctx) }
+    LaunchedEffect(Unit) { LiveNet.start(ctx) }
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var wasBusy by remember { mutableStateOf(false) }
     LaunchedEffect(y.busy) {
@@ -705,7 +705,7 @@ private fun MainShell(vm: MainViewModel) {
         },
         bottomBar = {
             Column {
-                if (!Net.online) Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                if (!LiveNet.online) Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         "You're offline. Downloads and uploads need a connection.",
                         Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -1075,13 +1075,13 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
             dismissButton = { TextButton(onClick = { dupeDate = null }) { Text("Cancel") } }
         )
     }
-    if (showGo && !Net.online) Hint("You're offline. Connect to the internet to continue.")
+    if (showGo && !LiveNet.online) Hint("You're offline. Connect to the internet to continue.")
     if (showGo) Button(
         onClick = {
             val past = if (s.fileUri == null && s.link.isNotBlank()) Spooled.whenAdded(ctx, s.link) else null
             if (past != null) dupeDate = past else startSpool()
         },
-        enabled = canGo && Net.online,
+        enabled = canGo && LiveNet.online,
         modifier = Modifier.fillMaxWidth().height(52.dp).padding(vertical = 0.dp)
     ) {
         Text(
@@ -1112,7 +1112,7 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                 // With a built-in ID the ID field stays hidden, and only appears if a login attempt fails
                 val loginFailed = vm.yotoNote?.let { it != "Logged in to Yoto" } == true
                 val advanced = !Yoto.hasBuiltInId || loginFailed
-                Button(onClick = vm::yotoLogin, enabled = Net.online, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
+                Button(onClick = vm::yotoLogin, enabled = LiveNet.online, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
                 if (advanced) {
                     OutlinedTextField(
                         value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },

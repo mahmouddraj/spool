@@ -248,7 +248,7 @@ object Spooled {
 }
 
 /** Whether the phone has a network connection right now. */
-object Net {
+object LiveNet {
     var online by mutableStateOf(true)
     private var started = false
 
