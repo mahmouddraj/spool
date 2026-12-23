@@ -34,6 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
@@ -467,7 +469,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         }
         if (lib.playlists.size > 5) OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true, label = { Text("Search playlists") },
-            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(androidx.compose.material.icons.Icons.Default.Close, contentDescription = "Clear search") } },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear search") } },
             modifier = Modifier.fillMaxWidth()
         )
         if (query.isNotBlank() && visible.isEmpty() && lib.playlists.isNotEmpty()) Hint("No playlist matches \"${query.trim()}\".")
