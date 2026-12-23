@@ -308,7 +308,6 @@ private fun durationMs(ctx: Context, uri: android.net.Uri): Long {
 
 /** After splitting: check the tracks, tidy them up, then send them to Yoto. */
 @OptIn(ExperimentalMaterial3Api::class)
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewBlock() {
     val ctx = LocalContext.current
