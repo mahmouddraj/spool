@@ -35,6 +35,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.animateContentSize
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -499,9 +503,13 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             }
         }
         val visible = lib.playlists.filter { it.cardId !in Snack.hidden && (query.isBlank() || it.title.contains(query.trim(), ignoreCase = true)) }
+        if (lib.loading && lib.playlists.isEmpty()) repeat(4) {
+            Box(Modifier.fillMaxWidth().height(88.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)))
+        }
         if (!lib.loading && lib.error == null && lib.playlists.isEmpty()) {
             OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(20.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(72.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) { Text("🎧", style = MaterialTheme.typography.headlineMedium) }
                     Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
                     Hint("Playlists you make with Spool, or already have on Yoto, will show up here.")
                     Button(onClick = goToYoto) { Text("Make your first playlist") }
@@ -544,9 +552,9 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 val isSel = p.cardId in selected
                 fun toggle() { if (isSel) selected.remove(p.cardId) else selected.add(p.cardId) }
                 Card(
-                    Modifier.fillMaxWidth().combinedClickable(
+                    Modifier.fillMaxWidth().then(if (ThemePrefs.reduceMotion) Modifier else Modifier.animateItem()).animateContentSize().combinedClickable(
                         onClick = { if (selected.isNotEmpty()) toggle() else open = p },
-                        onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); toggle() }
+                        onLongClick = { if (!ThemePrefs.reduceMotion) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); toggle() }
                     ),
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
@@ -628,6 +636,7 @@ internal fun TextPromptDialog(title: String, initial: String, onDone: (String) -
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () -> Unit, embedded: Boolean = false, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
@@ -861,6 +870,20 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 val shown = remember { mutableStateListOf<YotoTrackRow>() }
                 LaunchedEffect(tracks, hiddenKeys.size) { shown.clear(); shown.addAll(tracks.orEmpty().filter { it.key !in hiddenKeys }) }
                 val lstate = rememberLazyListState()
+                menuFor?.let { k ->
+                    val t = shown.firstOrNull { it.key == k }
+                    val i = shown.indexOfFirst { it.key == k }
+                    if (t != null) ModalBottomSheet(onDismissRequest = { menuFor = null }) {
+                        Column(Modifier.padding(bottom = 24.dp)) {
+                            Text(t.title, Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                            SheetItem("Rename") { menuFor = null; renameTrack = t }
+                            SheetItem("Change icon") { menuFor = null; iconTrack = t }
+                            if (i > 0) SheetItem("Move up") { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, -1) } }
+                            if (i < shown.size - 1) SheetItem("Move down") { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, 1) } }
+                            SheetItem("Remove", MaterialTheme.colorScheme.error) { menuFor = null; removeTrack(t) }
+                        }
+                    }
+                }
                 var dragKey by remember { mutableStateOf<String?>(null) }
                 var dragStart by remember { mutableStateOf(0) }
                 var dragY by remember { mutableStateOf(0f) }
@@ -949,31 +972,10 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                     )
                                 }
                                 TextButton(onClick = { play(t) }, modifier = Modifier.semantics { contentDescription = "Play or stop track preview" }) { Text(if (player.playingKey == t.key) "■" else "▶") }
-                                Box {
-                                    TextButton(onClick = { menuFor = t.key }, enabled = !working) { Text("⋮") }
-                                    DropdownMenu(expanded = menuFor == t.key, onDismissRequest = { menuFor = null }) {
-                                        DropdownMenuItem(
-                                            text = { Text("Rename") },
-                                            onClick = { menuFor = null; renameTrack = t }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Change icon") },
-                                            onClick = { menuFor = null; iconTrack = t }
-                                        )
-                                        if (i > 0) DropdownMenuItem(
-                                            text = { Text("Move up") },
-                                            onClick = { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, -1) } }
-                                        )
-                                        if (i < shown.size - 1) DropdownMenuItem(
-                                            text = { Text("Move down") },
-                                            onClick = { menuFor = null; edit { Yoto.moveChapter(ctx, p.cardId, t.key, 1) } }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
-                                            onClick = { menuFor = null; removeTrack(t) }
-                                        )
-                                    }
-                                }
+                                TextButton(
+                                    onClick = { menuFor = t.key }, enabled = !working,
+                                    modifier = Modifier.semantics { contentDescription = "Track options" }
+                                ) { Text("⋮") }
                             }
                         }
                     }

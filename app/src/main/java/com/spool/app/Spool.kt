@@ -36,6 +36,7 @@ import java.nio.channels.FileChannel
 /** Settings and progress for the one-click "Spool it" pipeline. */
 object SpoolState {
     var link by mutableStateOf("")
+    var lastPasted = ""   // the clipboard link already offered, so its chip doesn't keep coming back
     var fileUri by mutableStateOf<Uri?>(null)
     var fileName by mutableStateOf("")
     var title by mutableStateOf("")           // blank = pick a name automatically

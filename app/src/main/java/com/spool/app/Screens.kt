@@ -79,6 +79,8 @@ object ThemePrefs {
     var accent by mutableStateOf(0)
     /** Pure black backgrounds in dark mode, easier on OLED screens. */
     var black by mutableStateOf(false)
+    /** Turns off fades and buzzes. Starts on if the phone's animations are off. */
+    var reduceMotion by mutableStateOf(false)
     val ACCENTS = listOf("Indigo" to 0xFF5B54A6, "Orange" to 0xFFC9531F, "Teal" to 0xFF2F7773, "Pink" to 0xFFD14D72, "Blue" to 0xFF3B7BC4, "Green" to 0xFF4B8F57)
 
     fun load(ctx: Context) {
@@ -87,6 +89,15 @@ object ThemePrefs {
         dynamic = p.getBoolean("dynamic", true)
         accent = p.getInt("accent", 0)
         black = p.getBoolean("black", false)
+        val sysOff = runCatching {
+            android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+        reduceMotion = p.getBoolean("reduce_motion", sysOff)
+    }
+
+    fun setReduceMotion(ctx: Context, on: Boolean) {
+        reduceMotion = on
+        ctx.getSharedPreferences("prefs", 0).edit().putBoolean("reduce_motion", on).apply()
     }
 
     fun setAccent(ctx: Context, i: Int) {
@@ -297,6 +308,7 @@ private fun durationMs(ctx: Context, uri: android.net.Uri): Long {
 
 /** After splitting: check the tracks, tidy them up, then send them to Yoto. */
 @OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewBlock() {
     val ctx = LocalContext.current
@@ -306,8 +318,32 @@ private fun ReviewBlock() {
     var iconTarget by remember { mutableStateOf<YotoFile?>(null) }
     var showAlbums by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    var renameAll by remember { mutableStateOf(false) }
+    var findT by remember { mutableStateOf("") }
+    var replaceT by remember { mutableStateOf("") }
     val player = remember { TrackPlayer.get(ctx) }
     DisposableEffect(Unit) { onDispose { player.stop() } }
+    if (renameAll) AlertDialog(
+        onDismissRequest = { renameAll = false },
+        title = { Text("Rename all tracks") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(findT, { findT = it }, label = { Text("Find (blank adds to the start)") }, singleLine = true)
+                OutlinedTextField(replaceT, { replaceT = it }, label = { Text("Replace with") }, singleLine = true)
+                Hint("Example: find \"Ep. \" and leave the replacement empty to remove it from every title.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                y.files.forEach { f ->
+                    val t = if (findT.isBlank()) replaceT + f.title else f.title.replace(findT, replaceT, ignoreCase = true)
+                    if (t.isNotBlank()) f.title = t.trim()
+                }
+                renameAll = false
+            }) { Text("Rename") }
+        },
+        dismissButton = { TextButton(onClick = { renameAll = false }) { Text("Cancel") } }
+    )
 
     iconTarget?.let { f ->
         IconPickerDialog(f.title, { id, url -> f.setLibraryIcon(id, url) }) { iconTarget = null }
@@ -362,6 +398,7 @@ private fun ReviewBlock() {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { TitleClean.addNumbers(y.files) }) { Text("Add numbers") }
             OutlinedButton(onClick = { TitleClean.removeNumbers(y.files) }) { Text("Remove numbers") }
+            OutlinedButton(onClick = { renameAll = true }) { Text("Rename all") }
             OutlinedButton(onClick = {
                 val sorted = y.files.sortedWith { a, b -> TitleClean.naturalCompare(a.title, b.title) }
                 y.files.clear()
@@ -375,7 +412,28 @@ private fun ReviewBlock() {
                 val durMs by produceState(0L, f.uri) { value = withContext(Dispatchers.IO) { durationMs(ctx, f.uri) } }
                 var trimOpen by remember { mutableStateOf(false) }
                 val trimmed = f.trimStartMs > 0 || f.trimEndMs > 0
-                OutlinedCard(Modifier.fillMaxWidth()) {
+                val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
+                    if (v == SwipeToDismissBoxValue.Settled) false
+                    else {
+                        val at = y.files.indexOf(f)
+                        if (player.current === f) player.stop()
+                        y.files.remove(f)
+                        Snack.scope.launch {
+                            val r = Snack.host.showSnackbar("Removed \"${f.title}\"", actionLabel = "Undo", duration = SnackbarDuration.Short)
+                            if (r == SnackbarResult.ActionPerformed && at >= 0 && f !in y.files) y.files.add(at.coerceAtMost(y.files.size), f)
+                        }
+                        true
+                    }
+                })
+                SwipeToDismissBox(
+                    state = swipe,
+                    backgroundContent = {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(12.dp)).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterEnd) {
+                            Text("Remove", color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                ) {
+                OutlinedCard(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Top) {
                         Box(Modifier.padding(top = 8.dp).size(40.dp).clickable { iconTarget = f }) {
                             val pv = f.iconPreview
@@ -426,6 +484,7 @@ private fun ReviewBlock() {
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -644,7 +703,7 @@ private fun MainShell(vm: MainViewModel) {
     var wasBusy by remember { mutableStateOf(false) }
     LaunchedEffect(y.busy) {
         if (wasBusy && !y.busy && y.success) {
-            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+            if (!ThemePrefs.reduceMotion) haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
             if (ctx.getSharedPreferences("prefs", 0).getBoolean("chime", false)) runCatching {
                 android.media.RingtoneManager.getRingtone(
                     ctx, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
@@ -694,14 +753,14 @@ private fun MainShell(vm: MainViewModel) {
                 actions = {
                     if (selecting) {
                         var more by remember { mutableStateOf(false) }
-                        Box {
-                            TextButton(onClick = { more = true }, enabled = !LibSel.busy) { Text("More") }
-                            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                                DropdownMenuItem(text = { Text("Rename") }, onClick = { more = false; LibSel.action = 1 })
-                                if (LibSel.ids.size >= 2) DropdownMenuItem(text = { Text("Merge") }, onClick = { more = false; LibSel.action = 2 })
-                                DropdownMenuItem(text = { Text("Make labels") }, onClick = { more = false; LibSel.action = 4 })
-                                DropdownMenuItem(text = { Text("Select all") }, onClick = { more = false; LibSel.action = 5 })
-                                DropdownMenuItem(text = { Text("Invert selection") }, onClick = { more = false; LibSel.action = 6 })
+                        TextButton(onClick = { more = true }, enabled = !LibSel.busy) { Text("More") }
+                        if (more) ModalBottomSheet(onDismissRequest = { more = false }) {
+                            Column(Modifier.padding(bottom = 24.dp)) {
+                                SheetItem("Rename") { more = false; LibSel.action = 1 }
+                                if (LibSel.ids.size >= 2) SheetItem("Merge into one playlist") { more = false; LibSel.action = 2 }
+                                SheetItem("Make labels") { more = false; LibSel.action = 4 }
+                                SheetItem("Select all") { more = false; LibSel.action = 5 }
+                                SheetItem("Invert selection") { more = false; LibSel.action = 6 }
                             }
                         }
                         IconButton(onClick = { LibSel.action = 3 }, enabled = !LibSel.busy) {
@@ -756,7 +815,10 @@ private fun MainShell(vm: MainViewModel) {
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = if ((tab == 2 || tab == 0) && wide) 1200.dp else 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
-            androidx.compose.animation.Crossfade(targetState = if (tab == 4 && history) 5 else tab, label = "tab") { t ->
+            androidx.compose.animation.Crossfade(
+                targetState = if (tab == 4 && history) 5 else tab, label = "tab",
+                animationSpec = if (ThemePrefs.reduceMotion) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(300)
+            ) { t ->
                 when (t) {
                     5 -> HistoryScreen()
                     0 -> DiscoverScreen(goToSpool = { tab = 1 })
@@ -773,12 +835,47 @@ private fun MainShell(vm: MainViewModel) {
     }
 }
 
+@Composable
+internal fun SheetItem(text: String, color: Color = Color.Unspecified, onClick: () -> Unit) {
+    ListItem(
+        headlineContent = { Text(text, color = color) },
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+    )
+}
+
 /** Small bar shown while a preview is playing, so it can be stopped from any tab. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MiniPlayerBar() {
     val player = TrackPlayer.get(LocalContext.current)
+    var open by remember { mutableStateOf(false) }
     if (player.playingKey == null && player.current == null) return
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+    if (open) ModalBottomSheet(onDismissRequest = { open = false }) {
+        Column(Modifier.padding(horizontal = 24.dp).padding(bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Now playing", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text(player.title.ifBlank { "Playing" }, style = MaterialTheme.typography.titleLarge, maxLines = 3)
+            if (player.durationMs > 0) {
+                var drag by remember { mutableStateOf<Float?>(null) }
+                Slider(
+                    value = drag ?: player.positionMs.toFloat().coerceAtMost(player.durationMs.toFloat()),
+                    onValueChange = { drag = it },
+                    onValueChangeFinished = { drag?.let { player.seekTo(it.toInt()) }; drag = null },
+                    valueRange = 0f..player.durationMs.toFloat()
+                )
+                Row(Modifier.fillMaxWidth()) {
+                    Text(clock((drag ?: player.positionMs.toFloat()).toLong()), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.weight(1f))
+                    Text(clock(player.durationMs.toLong()), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = { player.pauseResume() }) { Text(if (player.paused) "Resume" else "Pause") }
+                OutlinedButton(onClick = { player.stop(); open = false }) { Text("Stop") }
+            }
+        }
+    }
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth().clickable { open = true }) {
         Column {
             Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -898,6 +995,14 @@ private fun SpoolScreen(vm: MainViewModel, goToSettings: () -> Unit, goToLibrary
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+            val copied = clipboard.getText()?.text?.trim().orEmpty()
+            if (s.link.isBlank() && s.fileUri == null && Regex("^https?://\\S+$").matches(copied) && copied != s.lastPasted) {
+                AssistChip(
+                    onClick = { s.link = copied; s.fileUri = null; s.lastPasted = copied },
+                    label = { Text("Paste copied link: " + copied.removePrefix("https://").removePrefix("www.").take(36), maxLines = 1) },
+                    enabled = !working
+                )
+            }
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("audio/*", "application/octet-stream")) },
                 enabled = !working, modifier = Modifier.fillMaxWidth()
@@ -1222,6 +1327,41 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                         )
                     }
                 }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Reduce motion")
+                    Hint("No fades between tabs and no buzzes.")
+                }
+                Switch(checked = ThemePrefs.reduceMotion, onCheckedChange = { ThemePrefs.setReduceMotion(ctx, it) })
+            }
+            Text("App icon", style = MaterialTheme.typography.titleSmall)
+            run {
+                val names = listOf("IconDefault" to "Original", "IconTeal" to "Teal", "IconOrange" to "Orange", "IconPink" to "Pink")
+                var chosen by remember {
+                    mutableStateOf(names.firstOrNull { (n, _) ->
+                        ctx.packageManager.getComponentEnabledSetting(android.content.ComponentName(ctx, "com.spool.app.$n")) ==
+                            android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                    }?.first ?: "IconDefault")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    names.forEach { (n, label) ->
+                        FilterChip(selected = chosen == n, onClick = {
+                            if (chosen != n) {
+                                names.forEach { (m, _) ->
+                                    ctx.packageManager.setComponentEnabledSetting(
+                                        android.content.ComponentName(ctx, "com.spool.app.$m"),
+                                        if (m == n) android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                                        else android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                        android.content.pm.PackageManager.DONT_KILL_APP
+                                    )
+                                }
+                                chosen = n
+                            }
+                        }, label = { Text(label) })
+                    }
+                }
+                Hint("The launcher may take a moment to show the new icon. On some phones the app closes when you switch.")
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

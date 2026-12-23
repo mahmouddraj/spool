@@ -193,6 +193,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
                 }
             }
         }
+        GettingStarted()
         if (Discover.loading && Discover.shelves.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
         Discover.error?.let {
@@ -400,5 +401,33 @@ private fun DetailHost(embedded: Boolean, onDismiss: () -> Unit, content: @Compo
             Modifier.widthIn(max = 640.dp).fillMaxWidth(0.95f).fillMaxHeight(0.9f),
             shape = MaterialTheme.shapes.extraLarge, tonalElevation = 6.dp
         ) { content() }
+    }
+}
+
+/** A small checklist for new users. It disappears once everything is ticked, or when dismissed. */
+@Composable
+private fun GettingStarted() {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("tips", 0) }
+    var hidden by remember { mutableStateOf(prefs.getBoolean("checklist_hidden", false)) }
+    if (hidden) return
+    val connected = Yoto.isLoggedIn(ctx)
+    val spooled = History.all(ctx).any { it.ok }
+    val labelled = ctx.getSharedPreferences("prefs", 0).getBoolean("label_made", false)
+    if (connected && spooled && labelled) return
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Getting started", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = { prefs.edit().putBoolean("checklist_hidden", true).apply(); hidden = true }) { Text("Hide") }
+            }
+            listOf(
+                connected to "Connect your Yoto account (Settings)",
+                spooled to "Spool your first playlist",
+                labelled to "Make a label for a card (Library, open a playlist)"
+            ).forEach { (done, text) ->
+                Text((if (done) "✓  " else "○  ") + text, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }

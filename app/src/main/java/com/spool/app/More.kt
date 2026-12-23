@@ -145,6 +145,10 @@ class TrackPlayer(private val ctx: Context) {
         }
     }
 
+    fun seekTo(ms: Int) {
+        runCatching { mp?.seekTo(ms); positionMs = ms }
+    }
+
     fun pauseResume() {
         val m = mp ?: return
         runCatching {

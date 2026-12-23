@@ -312,6 +312,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
             try {
                 val name = slots.firstOrNull()?.style?.title.orEmpty()
                 slots.forEach { Labels.saveDesign(ctx, it.style) }
+                ctx.getSharedPreferences("prefs", 0).edit().putBoolean("label_made", true).apply()
                 Labels.saveSheet(ctx, sheet)
                 val f = withContext(Dispatchers.IO) { Labels.pdf(ctx, slots, sheet, if (slots.size > 1) "Labels" else name) }
                 then(f)
