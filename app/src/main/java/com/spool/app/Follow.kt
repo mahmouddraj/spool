@@ -4,7 +4,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -290,7 +297,7 @@ class FollowWorker(ctx: Context, params: WorkerParameters) : Worker(ctx, params)
 }
 
 @Composable
-internal fun FollowScreen(vm: MainViewModel) {
+internal fun FollowScreen(vm: MainViewModel, goToSpool: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -301,6 +308,28 @@ internal fun FollowScreen(vm: MainViewModel) {
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     val fmt = remember { SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()) }
+
+    var eq by remember { mutableStateOf("") }
+    var found by remember { mutableStateOf<List<Triple<String, WebAudio.Item, WebAudio.Track>>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    val feeds = remember { java.util.concurrent.ConcurrentHashMap<String, WebAudio.Item>() }
+    fun searchShows() {
+        val words = eq.lowercase().split(' ').filter { it.isNotBlank() }
+        if (words.isEmpty() || searching) return
+        searching = true
+        scope.launch {
+            found = withContext(Dispatchers.IO) {
+                coroutineScope {
+                    Follows.list.filter { Follows.isFeed(it.link) }.map { f ->
+                        async { runCatching { feeds[f.link] ?: WebAudio.feed(f.link, 200).also { feeds[f.link] = it } }.getOrNull() }
+                    }.awaitAll().filterNotNull().flatMap { show ->
+                        show.files.filter { t -> val hay = (show.title + " " + t.title).lowercase(); words.all { it in hay } }.map { Triple(show.title, show, it) }
+                    }
+                }.take(40)
+            }
+            searching = false
+        }
+    }
 
     LaunchedEffect(Unit) { Follows.load(ctx) }
     if (findPodcast) SearchDialog(onLink = {}, onItem = { _, _ -> }, onDismiss = { findPodcast = false }, onFeed = { link = it })
@@ -345,6 +374,36 @@ internal fun FollowScreen(vm: MainViewModel) {
             ) { Text(if (busy) "Reading the playlist…" else "Follow") }
             note?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             Hint("Items already in it now are ignored. Only new ones are added.")
+        }
+
+        if (Follows.list.any { Follows.isFeed(it.link) }) Section("Search my shows") {
+            OutlinedTextField(
+                value = eq, onValueChange = { eq = it; found = null }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                label = { Text("Find an episode in the podcasts you follow") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { searchShows() })
+            )
+            OutlinedButton(onClick = { searchShows() }, enabled = !searching && eq.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                Text(if (searching) "Searching…" else "Search")
+            }
+            found?.let { list ->
+                if (list.isEmpty()) Hint("No episodes match that.")
+                list.forEach { (showTitle, show, t) ->
+                    OutlinedCard(Modifier.fillMaxWidth().clickable {
+                        val key = "🎙 ${t.title}"
+                        SpoolState.webPicks[key] = WebAudio.Item(t.title, listOf(t), show.cover, "")
+                        SpoolState.link = key
+                        SpoolState.fileUri = null
+                        goToSpool()
+                    }) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(t.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                            Hint(showTitle)
+                        }
+                    }
+                }
+                if (list.isNotEmpty()) Hint("Tap an episode to send it to the Spool tab.")
+            }
         }
 
         if (Follows.list.isNotEmpty()) {

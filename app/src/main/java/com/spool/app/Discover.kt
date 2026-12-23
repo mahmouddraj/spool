@@ -75,11 +75,21 @@ object Saved {
  */
 /** "Learn about..." topics: kids-only stories and podcasts for one subject, found on demand. */
 object Learn {
+    /** label, audiobook search, podcast search */
     val topics = listOf(
-        "🦖 Dinosaurs" to "dinosaurs", "🚀 Space" to "space", "🐾 Animals" to "animals", "🌊 Ocean" to "ocean",
-        "🌳 Nature" to "nature", "🔬 Science" to "science", "🏛 History" to "history", "🔢 Maths" to "math",
-        "🌍 Countries" to "geography", "🗣 Languages" to "languages", "🫀 Body" to "human body",
-        "⛅ Weather" to "weather", "🤖 Robots" to "robots", "🎵 Music" to "music"
+        Triple("🦖 Dinosaurs", "dinosaurs", "dinosaurs for kids"), Triple("🚀 Space", "space", "space for kids"),
+        Triple("🐾 Animals", "animals", "animals for kids"), Triple("🌊 Ocean", "ocean", "ocean for kids"),
+        Triple("🌳 Nature", "nature", "nature for kids"), Triple("🔬 Science", "science", "science for kids"),
+        Triple("🏛 History", "history", "history for kids"), Triple("🔢 Maths", "math", "math for kids"),
+        Triple("🌍 Countries", "geography", "geography for kids"), Triple("🗣 Languages", "languages", "learn languages for kids"),
+        Triple("🫀 Body", "human body", "human body for kids"), Triple("⛅ Weather", "weather", "weather for kids"),
+        Triple("🤖 Robots", "robots", "robots for kids"), Triple("🎵 Music", "music", "music for kids")
+    )
+    /** Moods and lengths. Feeds don't say how long an episode is, so these are searches, not exact filters. */
+    val moods = listOf(
+        Triple("😴 Relaxing", "lullaby", "calm bedtime stories for kids"),
+        Triple("⏱ Short stories", "short stories", "short stories for kids"),
+        Triple("📖 Long stories", "chapter book", "long story series for kids")
     )
     var topic by mutableStateOf<String?>(null)
     var title by mutableStateOf("")
@@ -89,7 +99,7 @@ object Learn {
 
     fun close() { topic = null; shelves.clear(); loading = false }
 
-    suspend fun open(term: String, label: String) {
+    suspend fun open(term: String, label: String, podTerm: String = "$term for kids") {
         val t = term.trim()
         if (t.isEmpty()) return
         topic = t; title = label; shelves.clear()
@@ -98,7 +108,7 @@ object Learn {
         val out = withContext(Dispatchers.IO) {
             coroutineScope {
                 val a = async { runCatching { Search.kidsAudio(t) }.getOrDefault(emptyList()) }
-                val p = async { runCatching { Search.kidsPodcasts("$t for kids") }.getOrDefault(emptyList()) }
+                val p = async { runCatching { Search.kidsPodcasts(podTerm) }.getOrDefault(emptyList()) }
                 fun List<Search.Hit>.entries() = take(12).map { DiscoverEntry(it.title, it.subtitle, it.ref, it.source, it.kind, it.image, it.description) }
                 listOf(Shelf("Stories and audiobooks", a.await().entries()), Shelf("Podcasts", p.await().entries())).filter { it.entries.isNotEmpty() }
             }
@@ -238,10 +248,10 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Learn", style = MaterialTheme.typography.titleMedium)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(Learn.topics) { (label, term) ->
+                items(Learn.topics + Learn.moods) { (label, term, pod) ->
                     FilterChip(
                         selected = Learn.topic == term,
-                        onClick = { if (Learn.topic == term) Learn.close() else Snack.scope.launch { Learn.open(term, label.substringAfter(' ')) } },
+                        onClick = { if (Learn.topic == term) Learn.close() else Snack.scope.launch { Learn.open(term, label.substringAfter(' '), pod) } },
                         label = { Text(label) }
                     )
                 }
@@ -256,7 +266,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
             )
             if (Learn.topic != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("About ${Learn.title.lowercase()}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    Text(if (Learn.title in listOf("Relaxing", "Short stories", "Long stories")) Learn.title else "About ${Learn.title.lowercase()}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                     TextButton(onClick = { Learn.close() }) { Text("Close") }
                 }
                 if (Learn.loading) LinearProgressIndicator(Modifier.fillMaxWidth())

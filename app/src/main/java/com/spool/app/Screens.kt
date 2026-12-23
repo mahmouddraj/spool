@@ -830,7 +830,7 @@ private fun MainShell(vm: MainViewModel) {
                     0 -> DiscoverScreen(goToSpool = { tab = 1 })
                     1 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
                     2 -> LibraryTab(vm, goToYoto = { tab = 1 }, goToSettings = { tab = 4 })
-                    3 -> FollowScreen(vm)
+                    3 -> FollowScreen(vm, goToSpool = { tab = 1 })
                     else -> SettingsScreen(vm, openHistory = { history = true })
                 }
             }
