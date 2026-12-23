@@ -559,7 +559,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
         val cur = open
         if (cur == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Hint("Select a playlist to see and edit its tracks.")
-        } else key(cur.cardId) {
+        } else androidx.compose.runtime.key(cur.cardId) {
             PlaylistDialog(cur, onAdd = {
                 YotoState.target = cur
                 open = null
