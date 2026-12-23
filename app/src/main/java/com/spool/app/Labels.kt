@@ -278,8 +278,22 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
             }
         }
     }
+    val undoStack = remember { mutableStateListOf<List<Labels.Slot>>() }
+    val redoStack = remember { mutableStateListOf<List<Labels.Slot>>() }
+    var lastSnap by remember { mutableStateOf(0L) }
+    var zoomed by remember { mutableStateOf(false) }
+    /** Saves the current labels for Undo. Quick bursts of edits (a slider drag) count as one step. */
+    fun snap(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (force || now - lastSnap > 700) {
+            undoStack.add(slots)
+            if (undoStack.size > 30) undoStack.removeAt(0)
+            redoStack.clear()
+        }
+        lastSnap = now
+    }
     fun update(f: (Labels.Slot) -> Labels.Slot) {
-        if (sel in slots.indices) slots = slots.toMutableList().also { it[sel] = f(it[sel]) }
+        if (sel in slots.indices) { snap(); slots = slots.toMutableList().also { it[sel] = f(it[sel]) } }
     }
     fun style(f: (Labels.Style) -> Labels.Style) = update { Labels.Slot(f(it.style), it.cover, it.original) }
 
@@ -308,6 +322,11 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
         }
     }
 
+    if (zoomed && slots.getOrNull(sel) != null) Dialog(onDismissRequest = { zoomed = false }) {
+        val c0 = slots[sel]
+        val big = remember(c0, sheet) { Labels.preview(c0.cover, c0.style, sheet, 900).asImageBitmap() }
+        Image(big, contentDescription = "Label, full size. Tap to close.", modifier = Modifier.fillMaxWidth().clickable { zoomed = false })
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             BoxWithConstraints {
@@ -323,6 +342,12 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                             val pages = (slots.size + perPage - 1) / perPage
                             Hint("${slots.size} label${if (slots.size == 1) "" else "s"} · $pages page${if (pages == 1) "" else "s"} · ${if (sheet.paper == 1) "US Letter" else "A4"}")
                         }
+                        TextButton(onClick = {
+                            if (undoStack.isNotEmpty()) { redoStack.add(slots); slots = undoStack.removeAt(undoStack.size - 1); sel = sel.coerceIn(0, slots.size - 1) }
+                        }, enabled = undoStack.isNotEmpty()) { Text("Undo") }
+                        TextButton(onClick = {
+                            if (redoStack.isNotEmpty()) { undoStack.add(slots); slots = redoStack.removeAt(redoStack.size - 1); sel = sel.coerceIn(0, slots.size - 1) }
+                        }, enabled = redoStack.isNotEmpty()) { Text("Redo") }
                         OutlinedButton(onClick = { make { Labels.open(ctx, it) } }, enabled = !busy) { Text("Print") }
                         Spacer(Modifier.width(8.dp))
                         Button(onClick = { make { Labels.share(ctx, it) } }, enabled = !busy) { Text(if (busy) "…" else "Save") }
@@ -346,9 +371,10 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                             }
                         }
                         Row(Modifier.padding(horizontal = 8.dp)) {
-                            TextButton(onClick = { if (cur != null) { slots = slots + slots[sel]; sel = slots.size - 1 } }) { Text("Duplicate") }
+                            TextButton(onClick = { if (cur != null) { snap(true); slots = slots + slots[sel]; sel = slots.size - 1 } }) { Text("Duplicate") }
                             TextButton(onClick = {
                                 if (cur != null) {
+                                    snap(true)
                                     val fill = if (slots.size % perPage == 0) slots.size + perPage else ((slots.size + perPage - 1) / perPage) * perPage
                                     val base = slots
                                     // one label: repeat it. Several: cycle through all of them
@@ -356,7 +382,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                                 }
                             }) { Text("Fill the sheet") }
                             TextButton(onClick = {
-                                if (slots.size > 1) { slots = slots.toMutableList().also { it.removeAt(sel) }; sel = sel.coerceAtMost(slots.size - 1) }
+                                if (slots.size > 1) { snap(true); slots = slots.toMutableList().also { it.removeAt(sel) }; sel = sel.coerceAtMost(slots.size - 1) }
                             }, enabled = slots.size > 1) { Text("Remove") }
                         }
                     }
@@ -370,6 +396,7 @@ internal fun LabelDialog(sources: List<LabelSource>, onDismiss: () -> Unit) {
                                 bitmap = big, contentDescription = "Label preview",
                                 modifier = Modifier.fillMaxHeight().aspectRatio(Labels.CARD_W / Labels.CARD_H)
                                     .shadow(6.dp)
+                                    .clickable(onClickLabel = "Enlarge preview") { zoomed = true }
                                     .pointerInput(sel, cur.cover) {
                                         detectTransformGestures { _, pan, zoom, _ ->
                                             val c0 = cur.cover

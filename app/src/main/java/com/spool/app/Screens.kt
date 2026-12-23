@@ -658,13 +658,15 @@ private fun MainShell(vm: MainViewModel) {
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 640.dp).fillMaxSize().padding(horizontal = 16.dp).padding(top = 4.dp)) {
-            when {
-                tab == 4 && history -> HistoryScreen()
-                tab == 0 -> DiscoverScreen(goToSpool = { tab = 1 })
-                tab == 1 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
-                tab == 2 -> LibraryTab(vm, goToYoto = { tab = 1 }, goToSettings = { tab = 4 })
-                tab == 3 -> FollowScreen(vm)
-                else -> SettingsScreen(vm, openHistory = { history = true })
+            androidx.compose.animation.Crossfade(targetState = if (tab == 4 && history) 5 else tab, label = "tab") { t ->
+                when (t) {
+                    5 -> HistoryScreen()
+                    0 -> DiscoverScreen(goToSpool = { tab = 1 })
+                    1 -> SpoolScreen(vm, goToSettings = { tab = 4 }, goToLibrary = { tab = 2 })
+                    2 -> LibraryTab(vm, goToYoto = { tab = 1 }, goToSettings = { tab = 4 })
+                    3 -> FollowScreen(vm)
+                    else -> SettingsScreen(vm, openHistory = { history = true })
+                }
             }
         }
         }
@@ -679,13 +681,20 @@ private fun MiniPlayerBar() {
     val player = TrackPlayer.get(LocalContext.current)
     if (player.playingKey == null && player.current == null) return
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "▶  " + player.title.ifBlank { "Playing" }, Modifier.weight(1f),
-                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium
+        Column {
+            Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    player.title.ifBlank { "Playing" }, Modifier.weight(1f),
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                TextButton(onClick = { player.pauseResume() }) { Text(if (player.paused) "Resume" else "Pause") }
+                TextButton(onClick = { player.stop() }) { Text("Stop") }
+            }
+            if (player.durationMs > 0) LinearProgressIndicator(
+                progress = { (player.positionMs.toFloat() / player.durationMs).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
             )
-            TextButton(onClick = { player.stop() }) { Text("Stop") }
         }
     }
 }

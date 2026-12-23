@@ -124,7 +124,25 @@ class TrackPlayer(private val ctx: Context) {
         fun get(ctx: Context): TrackPlayer = shared ?: TrackPlayer(ctx.applicationContext).also { shared = it }
     }
     var title by mutableStateOf("")
+    var paused by mutableStateOf(false)
+    var positionMs by mutableStateOf(0)
+    var durationMs by mutableStateOf(0)
     var current by mutableStateOf<YotoFile?>(null)
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            val m = mp ?: return
+            runCatching { positionMs = m.currentPosition; durationMs = m.duration.coerceAtLeast(0) }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    fun pauseResume() {
+        val m = mp ?: return
+        runCatching {
+            if (m.isPlaying) { m.pause(); paused = true } else { m.start(); paused = false }
+        }
+    }
     private var mp: android.media.MediaPlayer? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -138,6 +156,7 @@ class TrackPlayer(private val ctx: Context) {
             m.setOnPreparedListener {
                 it.seekTo(startMs)
                 it.start()
+                handler.post(ticker)
                 if (endMs != null && endMs > startMs) handler.postDelayed({ stop() }, (endMs - startMs).toLong())
             }
             m.setOnCompletionListener { stop() }
@@ -161,7 +180,7 @@ class TrackPlayer(private val ctx: Context) {
         try {
             val m = android.media.MediaPlayer()
             m.setDataSource(url)
-            m.setOnPreparedListener { it.start() }
+            m.setOnPreparedListener { it.start(); handler.post(ticker) }
             m.setOnCompletionListener { stop() }
             m.setOnErrorListener { _, _, _ -> stop(); true }
             m.prepareAsync()
@@ -180,6 +199,9 @@ class TrackPlayer(private val ctx: Context) {
         current = null
         playingKey = null
         title = ""
+        paused = false
+        positionMs = 0
+        durationMs = 0
     }
 }
 

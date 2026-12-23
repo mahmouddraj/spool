@@ -35,6 +35,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.DisposableEffect
@@ -839,7 +841,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
-                                TextButton(onClick = { play(t) }) { Text(if (player.playingKey == t.key) "■" else "▶") }
+                                TextButton(onClick = { play(t) }, modifier = Modifier.semantics { contentDescription = "Play or stop track preview" }) { Text(if (player.playingKey == t.key) "■" else "▶") }
                                 Box {
                                     TextButton(onClick = { menuFor = t.key }, enabled = !working) { Text("⋮") }
                                     DropdownMenu(expanded = menuFor == t.key, onDismissRequest = { menuFor = null }) {

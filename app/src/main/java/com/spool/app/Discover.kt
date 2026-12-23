@@ -1,5 +1,7 @@
 package com.spool.app
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -322,7 +324,7 @@ internal fun DetailDialog(
                                 else Text("${i + 1}.", Modifier.width(32.dp), style = MaterialTheme.typography.bodySmall)
                                 Text(t.title, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
                                 if (!isFeed && t.seconds > 0) Text(len(t.seconds), style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { player.toggleUrl(t.url, t.url, t.title) }) { Text(if (player.playingKey == t.url) "■" else "▶") }
+                                TextButton(onClick = { player.toggleUrl(t.url, t.url, t.title) }, modifier = Modifier.semantics { contentDescription = "Play or stop preview" }) { Text(if (player.playingKey == t.url) "■" else "▶") }
                             }
                         }
                     }
