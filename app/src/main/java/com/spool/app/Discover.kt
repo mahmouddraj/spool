@@ -182,6 +182,7 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
         Discover.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
 
         if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList())) { e -> picked = e }
+        else if (!Discover.loading) Hint("Tap ♡ on any card to keep it here for later.")
         Discover.shelves.forEach { ShelfRow(it) { e -> picked = e } }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

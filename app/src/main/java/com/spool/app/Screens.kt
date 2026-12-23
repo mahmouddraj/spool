@@ -486,9 +486,64 @@ object LibSel {
 
 private val NAV = listOf("Discover", "Spool", "Library", "Auto-add", "Settings")
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Screen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    var welcomed by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getBoolean("welcomed", false)) }
+    if (!welcomed) {
+        Welcome(vm) {
+            ctx.getSharedPreferences("prefs", 0).edit().putBoolean("welcomed", true).apply()
+            welcomed = true
+        }
+    } else MainShell(vm)
+}
+
+/** First-run tour: three short pages, then connect to Yoto. */
+@Composable
+private fun Welcome(vm: MainViewModel, onDone: () -> Unit) {
+    var page by remember { mutableIntStateOf(0) }
+    val pages = listOf(
+        Triple("Discover", "Find kids' stories, songs and podcasts from free, legal sources. Tap a card for details and a preview, then add it to Spool.", "1"),
+        Triple("Spool", "Paste a link or pick files. Spool downloads, splits the audio into tracks, adds covers and icons, and sends it to your Yoto.", "2"),
+        Triple("Library", "Your Yoto playlists in one place. Reorder, rename, merge, and print labels for your cards.", "3")
+    )
+    val last = page == pages.lastIndex
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.safeDrawingPadding().padding(24.dp).widthIn(max = 560.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDone) { Text("Skip") }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    Modifier.size(96.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) { Text(pages[page].third, style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onPrimaryContainer) }
+                Spacer(Modifier.height(24.dp))
+                Text(pages[page].first, style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(12.dp))
+                Text(pages[page].second, style = MaterialTheme.typography.bodyLarge, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pages.indices.forEach { i ->
+                        Box(Modifier.size(if (i == page) 10.dp else 8.dp).background(
+                            if (i == page) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape))
+                    }
+                }
+                if (!last) Button(onClick = { page++ }, modifier = Modifier.fillMaxWidth()) { Text("Next") }
+                else {
+                    if (!vm.yotoLoggedIn) Button(onClick = { vm.yotoLogin(); onDone() }, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
+                    OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth()) { Text(if (vm.yotoLoggedIn) "Get started" else "Not now") }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MainShell(vm: MainViewModel) {
     val ctx = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }       // 0 Discover, 1 Spool, 2 Library, 3 Auto-add, 4 Settings
     var history by remember { mutableStateOf(false) }  // History is a page inside Settings

@@ -365,6 +365,6 @@ internal fun FollowScreen(vm: MainViewModel) {
                 OutlinedButton(onClick = { Follows.checkNow(ctx) }, modifier = Modifier.fillMaxWidth()) { Text("Check now") }
                 Hint("Results appear here and in History when the check finishes.")
             }
-        }
+        } else Hint("You're not following anything yet. Paste a YouTube playlist, Spotify playlist or podcast link above, choose a Yoto playlist, and new items will be added for you.")
     }
 }

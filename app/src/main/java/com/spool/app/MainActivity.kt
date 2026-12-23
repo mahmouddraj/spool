@@ -332,6 +332,8 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
     var showMerge by remember { mutableStateOf(false) }
     var showLabels by remember { mutableStateOf(false) }
     var sort by remember { mutableStateOf(0) }  // 0 newest, 1 largest, 2 longest, 3 A to Z
+    var query by remember { mutableStateOf("") }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     if (showLabels) {
         val src = lib.playlists.filter { it.cardId in selected }.map { LabelSource(it.title, it.coverUrl) }
         LabelDialog(src) { showLabels = false }
@@ -453,7 +455,22 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
             )
         }
         lib.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        val visible = lib.playlists.filter { it.cardId !in Snack.hidden }
+        val visible = lib.playlists.filter { it.cardId !in Snack.hidden && (query.isBlank() || it.title.contains(query.trim(), ignoreCase = true)) }
+        if (!lib.loading && lib.error == null && lib.playlists.isEmpty()) {
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
+                    Hint("Playlists you make with Spool, or already have on Yoto, will show up here.")
+                    Button(onClick = goToYoto) { Text("Make your first playlist") }
+                }
+            }
+        }
+        if (lib.playlists.size > 5) OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true, label = { Text("Search playlists") },
+            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(androidx.compose.material.icons.Icons.Default.Close, contentDescription = "Clear search") } },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (query.isNotBlank() && visible.isEmpty() && lib.playlists.isNotEmpty()) Hint("No playlist matches \"${query.trim()}\".")
         val loadedInfo = visible.mapNotNull { lib.info[it.cardId] }
         if (loadedInfo.isNotEmpty()) {
             val mb = loadedInfo.sumOf { it.bytes } / 1_000_000.0
@@ -483,7 +500,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                 Card(
                     Modifier.fillMaxWidth().combinedClickable(
                         onClick = { if (selected.isNotEmpty()) toggle() else open = p },
-                        onLongClick = { toggle() }
+                        onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); toggle() }
                     ),
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer
@@ -491,10 +508,10 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     )
                 ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RemoteImage(p.coverUrl, 56.dp)
+                        RemoteImage(p.coverUrl, 72.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(p.title, maxLines = 1, style = MaterialTheme.typography.titleSmall)
+                            Text(p.title, maxLines = 2, style = MaterialTheme.typography.titleMedium)
                             Text(
                                 "Updated ${p.updatedAt.take(10)}" + if (p.cardId in dupeIds) " · duplicate title" else "",
                                 style = MaterialTheme.typography.bodySmall,
