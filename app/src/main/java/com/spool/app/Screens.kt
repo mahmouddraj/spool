@@ -920,9 +920,10 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     OutlinedButton(onClick = vm::yotoLogout) { Text("Log out") }
                 }
             } else {
-                var advanced by remember { mutableStateOf(!Yoto.hasBuiltInId) }
-                Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Log in with Yoto") }
-                if (Yoto.hasBuiltInId) TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced" else "Advanced") }
+                // With a built-in ID the ID field stays hidden, and only appears if a login attempt fails
+                val loginFailed = vm.yotoNote?.let { it != "Logged in to Yoto" } == true
+                val advanced = !Yoto.hasBuiltInId || loginFailed
+                Button(onClick = vm::yotoLogin, modifier = Modifier.fillMaxWidth()) { Text("Connect to Yoto") }
                 if (advanced) {
                     OutlinedTextField(
                         value = vm.yotoClientId, onValueChange = { vm.yotoClientId = it },
