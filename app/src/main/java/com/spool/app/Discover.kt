@@ -8,6 +8,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
@@ -283,92 +301,79 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
             if (r == SnackbarResult.ActionPerformed) goToSpool()
         }
     }
+    var sources by remember { mutableStateOf(false) }
+    var seeAll by remember { mutableStateOf<Shelf?>(null) }
+    var customTopic by remember { mutableStateOf(false) }
+    seeAll?.let { sh -> SeeAll(sh, onBack = { seeAll = null }, onQuick = { quick(it) }, onPick = { e -> seeAll = null; picked = e }) }
+    if (sources) SourcesDialog { sources = false }
+    if (customTopic) TopicDialog(
+        onGo = { t -> customTopic = false; Snack.scope.launch { Learn.open(t, t.replaceFirstChar { it.uppercase() }) } },
+        onDismiss = { customTopic = false }
+    )
+
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-        isRefreshing = Discover.loading, onRefresh = { Snack.scope.launch { Discover.load(ctx, force = true) } }, modifier = Modifier.weight(1f)
-    ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        OutlinedCard(Modifier.fillMaxWidth().clickable { showSearch = true }) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Search", style = MaterialTheme.typography.titleMedium)
-                    Hint("Anything: YouTube, free audio, podcasts and sound effects")
-                }
+    Column(Modifier.weight(1f).fillMaxHeight()) {
+        // Pinned header: search and filters stay put while the shelves scroll
+        Surface(
+            shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(28.dp)).clickable { showSearch = true }
+        ) {
+            Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Default.Search, contentDescription = "Search")
+                Text("Search stories, podcasts and sounds", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                IconButton(onClick = { sources = true }) { Icon(Icons.Default.Info, contentDescription = "Where does this come from?") }
             }
         }
-        GettingStarted()
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Discover.FILTERS) { f ->
                 FilterChip(selected = Discover.filter == f, onClick = { Discover.filter = f }, label = { Text(f) })
             }
         }
-        if (Discover.filter == "All" || Discover.filter == "Learn") Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Learn", style = MaterialTheme.typography.titleMedium)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(Learn.topics + Learn.moods) { (label, term, pod) ->
-                    FilterChip(
-                        selected = Learn.topic == term,
-                        onClick = { if (Learn.topic == term) Learn.close() else Snack.scope.launch { Learn.open(term, label.substringAfter(' '), pod) } },
-                        label = { Text(label) }
-                    )
-                }
-            }
-            var q by remember { mutableStateOf("") }
-            val focus = LocalFocusManager.current
-            OutlinedTextField(
-                value = q, onValueChange = { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Learn about anything, like volcanoes") },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); val t = q; Snack.scope.launch { Learn.open(t, t.trim().replaceFirstChar { it.uppercase() }) } })
-            )
-            if (Learn.topic != null) {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = Discover.loading, onRefresh = { Snack.scope.launch { Discover.load(ctx, force = true) } }, modifier = Modifier.weight(1f)
+        ) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+            GettingStarted()
+            if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
+            Discover.error?.let {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (Learn.title in listOf("Relaxing", "Short stories", "Long stories")) Learn.title else "About ${Learn.title.lowercase()}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    TextButton(onClick = { Learn.close() }) { Text("Close") }
-                }
-                if (Learn.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Learn.shelves.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
-                if (!Learn.loading && Learn.shelves.isEmpty()) Hint("Nothing for children on that yet. Try a simpler word, like \"frogs\" or \"planets\".")
-            } else Hint("Pick a topic, or type your own. Only children's audio shows up.")
-        }
-        if (Discover.loading && Discover.shelves.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (Discover.loading && Discover.shelves.isEmpty()) repeat(3) { SkeletonShelf() }
-        Discover.error?.let {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { Snack.scope.launch { Discover.load(ctx, force = true) } }) { Text("Retry") }
-            }
-        }
-
-        if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList()), { quick(it) }) { e -> picked = e }
-        else if (!Discover.loading) Hint("Tap ♡ on any card to keep it here for later.")
-        Discover.shelves.filter { Discover.filter == "All" || it.tag == Discover.filter }.forEach { ShelfRow(it, { e -> quick(e) }) { e -> picked = e } }
-        if (!Discover.loading && Discover.shelves.none { Discover.filter == "All" || it.tag == Discover.filter }) Hint("Nothing here yet. Pull down to refresh.")
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { Snack.scope.launch { Discover.load(ctx, force = true) } },
-                enabled = !Discover.loading
-            ) { Text(if (Discover.loading) "Loading…" else "Refresh") }
-        }
-        var sources by remember { mutableStateOf(false) }
-        TextButton(onClick = { sources = true }) { Text("Where does this come from?") }
-        if (sources) AlertDialog(
-            onDismissRequest = { sources = false },
-            confirmButton = { TextButton(onClick = { sources = false }) { Text("Close") } },
-            title = { Text("Sources") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("LibriVox, through the Internet Archive: free audiobooks read by volunteers. Mostly public domain, so the safest choice for cards.", style = MaterialTheme.typography.bodyMedium)
-                    Text("Internet Archive: old-time radio and recordings. Licences vary, so check each one.", style = MaterialTheme.typography.bodyMedium)
-                    Text("Apple Podcasts directory: only the Kids & Family category, clean shows that have published in the last two years. Episodes come from each show's own feed.", style = MaterialTheme.typography.bodyMedium)
-                    Text("Top picks: well-known kids' shows, looked up by name each time so the links stay current.", style = MaterialTheme.typography.bodyMedium)
-                    Text("Anything you put on a card should be free to copy, or yours. Yoto asks people not to put material they don't have the right to use on cards.", style = MaterialTheme.typography.bodyMedium)
+                    Text(it, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { Snack.scope.launch { Discover.load(ctx, force = true) } }) { Text("Retry") }
                 }
             }
-        )
-        Spacer(Modifier.height(8.dp))
-    }
+
+            if (Discover.filter == "All" || Discover.filter == "Learn") Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Learn something new", style = MaterialTheme.typography.titleMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(Learn.topics + Learn.moods) { (label, term, pod) ->
+                        val on = Learn.topic == term
+                        TopicTile(label.substringBefore(' '), label.substringAfter(' '), on) {
+                            if (on) Learn.close() else Snack.scope.launch { Learn.open(term, label.substringAfter(' '), pod) }
+                        }
+                    }
+                    item { TopicTile("✏️", "Your topic", false) { customTopic = true } }
+                }
+                if (Learn.topic != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (Learn.title in listOf("Relaxing", "Short stories", "Long stories")) Learn.title else "About ${Learn.title.lowercase()}",
+                            Modifier.weight(1f), style = MaterialTheme.typography.titleSmall
+                        )
+                        TextButton(onClick = { Learn.close() }) { Text("Close") }
+                    }
+                    if (Learn.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Learn.shelves.forEach { ShelfRow(it, { e -> quick(e) }, { e -> picked = e }) { sh -> seeAll = sh } }
+                    if (!Learn.loading && Learn.shelves.isEmpty()) Hint("Nothing for children on that yet. Try a simpler word, like \"frogs\" or \"planets\".")
+                }
+            }
+
+            if (Saved.items.isNotEmpty()) ShelfRow(Shelf("Saved", Saved.items.toList()), { quick(it) }, { e -> picked = e }) { sh -> seeAll = sh }
+            else if (!Discover.loading && Discover.filter == "All") Hint("Tap ♡ on any card to keep it here for later.")
+            Discover.shelves.filter { Discover.filter == "All" || it.tag == Discover.filter }.forEach { ShelfRow(it, { e -> quick(e) }, { e -> picked = e }) { sh -> seeAll = sh } }
+            if (!Discover.loading && Discover.shelves.none { Discover.filter == "All" || it.tag == Discover.filter }) Hint("Nothing here yet. Pull down to refresh.")
+            Spacer(Modifier.height(8.dp))
+        }
+        }
     }
     if (twoPane) Box(Modifier.weight(1.1f).fillMaxHeight()) {
         val e = picked
@@ -380,14 +385,65 @@ internal fun DiscoverScreen(goToSpool: () -> Unit) {
 }
 
 @Composable
+private fun TopicTile(emoji: String, name: String, on: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (on) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.width(96.dp).height(84.dp).clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick)
+    ) {
+        Column(Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text(emoji, fontSize = 28.sp)
+            Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun TopicDialog(onGo: (String) -> Unit, onDismiss: () -> Unit) {
+    var t by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Learn about…") },
+        text = {
+            OutlinedTextField(
+                value = t, onValueChange = { t = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("volcanoes, trains, bees…") },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (t.isNotBlank()) onGo(t.trim()) })
+            )
+        },
+        confirmButton = { TextButton(enabled = t.isNotBlank(), onClick = { onGo(t.trim()) }) { Text("Search") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun SourcesDialog(onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+        title = { Text("Sources") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("LibriVox, through the Internet Archive: free audiobooks read by volunteers. Mostly public domain, so the safest choice for cards.", style = MaterialTheme.typography.bodyMedium)
+                Text("Internet Archive: old-time radio and recordings. Licences vary, so check each one.", style = MaterialTheme.typography.bodyMedium)
+                Text("Apple Podcasts directory: only the Kids & Family category, clean shows that have published in the last two years. Episodes come from each show's own feed.", style = MaterialTheme.typography.bodyMedium)
+                Text("Top picks: well-known kids' shows, looked up by name each time so the links stay current.", style = MaterialTheme.typography.bodyMedium)
+                Text("Anything you put on a card should be free to copy, or yours. Yoto asks people not to put material they don't have the right to use on cards.", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    )
+}
+
+@Composable
 private fun SkeletonShelf() {
     val grey = MaterialTheme.colorScheme.surfaceVariant
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.width(140.dp).height(18.dp).background(grey, RoundedCornerShape(6.dp)))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             repeat(3) {
-                Column(Modifier.width(164.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(140.dp).background(grey, RoundedCornerShape(8.dp)))
+                Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(150.dp).background(grey, RoundedCornerShape(16.dp)))
                     Box(Modifier.fillMaxWidth(0.9f).height(12.dp).background(grey, RoundedCornerShape(4.dp)))
                     Box(Modifier.fillMaxWidth(0.6f).height(12.dp).background(grey, RoundedCornerShape(4.dp)))
                 }
@@ -397,25 +453,65 @@ private fun SkeletonShelf() {
 }
 
 @Composable
-private fun ShelfRow(shelf: Shelf, onQuick: (DiscoverEntry) -> Unit, onPick: (DiscoverEntry) -> Unit) {
+private fun ShelfRow(shelf: Shelf, onQuick: (DiscoverEntry) -> Unit, onPick: (DiscoverEntry) -> Unit, onSeeAll: (Shelf) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(shelf.title, style = MaterialTheme.typography.titleMedium)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(shelf.entries) { e ->
-                OutlinedCard(Modifier.width(164.dp).clickable { onPick(e) }) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { RemoteImage(e.image, 140.dp) }
-                        Text(e.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                        Text(e.title, style = MaterialTheme.typography.titleSmall, maxLines = 3)
-                        if (e.note.isNotBlank()) Text(
-                            e.note, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2
-                        )
-                        if (e.kind != "feed") TextButton(
-                            onClick = { onQuick(e) },
-                            modifier = Modifier.align(Alignment.End).semantics { contentDescription = "Add ${e.title} to the Spool queue" }
-                        ) { Text("+ Queue") }
-                    }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(shelf.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (shelf.entries.size > 3) TextButton(onClick = { onSeeAll(shelf) }) { Text("See all") }
+        }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(shelf.entries) { e -> EntryCard(e, 150.dp, onQuick, onPick) }
+        }
+    }
+}
+
+/** A cover with a heart (keep for later) and, for playlists, a + (add to the queue). */
+@Composable
+private fun EntryCard(e: DiscoverEntry, size: Dp, onQuick: (DiscoverEntry) -> Unit, onPick: (DiscoverEntry) -> Unit) {
+    val ctx = LocalContext.current
+    val saved = Saved.has(e.ref)
+    Column(Modifier.width(size).clickable { onPick(e) }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(size).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+            RemoteImage(e.image, size)
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(34.dp).clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.4f)).clickable { Saved.toggle(ctx, e) },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (saved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = if (saved) "Remove ${e.title} from Saved" else "Save ${e.title}",
+                    tint = if (saved) Color(0xFFFF7A90) else Color.White, modifier = Modifier.size(20.dp)
+                )
+            }
+            if (e.kind != "feed") FilledTonalIconButton(
+                onClick = { onQuick(e) },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp).size(36.dp)
+            ) { Icon(Icons.Default.Add, contentDescription = "Add ${e.title} to the Spool queue") }
+        }
+        Text(e.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(
+            listOf(e.source, e.note).filter { it.isNotBlank() }.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Every card on a shelf, as a grid. */
+@Composable
+private fun SeeAll(shelf: Shelf, onBack: () -> Unit, onQuick: (DiscoverEntry) -> Unit, onPick: (DiscoverEntry) -> Unit) {
+    Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.padding(horizontal = 4.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
+                    Text(shelf.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }
+                LazyVerticalGrid(
+                    GridCells.Adaptive(150.dp), contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    gridItems(shelf.entries) { e -> EntryCard(e, 150.dp, onQuick, onPick) }
                 }
             }
         }
