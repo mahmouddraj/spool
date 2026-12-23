@@ -46,7 +46,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 yotoLoggedIn = true
                 yotoNote = "Logged in to Yoto"
             } catch (e: Exception) {
-                yotoNote = e.message ?: "Yoto login failed"
+                yotoNote = Friendly.of(e, "Yoto login failed")
             }
         }
     }

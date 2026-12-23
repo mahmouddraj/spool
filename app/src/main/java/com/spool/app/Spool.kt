@@ -314,7 +314,7 @@ class SpoolService : Service() {
             YotoService.upload(applicationContext)
         } catch (e: Throwable) {
             Diag.error("spool confirm", e)
-            s.message = e.message ?: "Couldn't start the upload"
+            s.message = Friendly.of(e, "Couldn't start the upload")
             s.review = true
             y.busy = false
         } finally {
@@ -574,7 +574,7 @@ class SpoolService : Service() {
         } catch (e: Throwable) {
             Diag.error("spool", e)
             runLinks.forEach { if (it !in s.failed) s.failed.add(it) }
-            s.message = e.message ?: "Something went wrong"
+            s.message = Friendly.of(e, "Something went wrong")
             finalText = s.message!!
         } finally {
             s.busy = false

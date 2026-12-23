@@ -130,8 +130,8 @@ class YotoService : Service() {
             val hint = if (y.files.isNotEmpty()) {
                 "\n\nTap the upload button again to retry. Tracks that already uploaded are skipped."
             } else ""
-            y.message = (e.message ?: "Something went wrong") + hint
-            finalText = e.message ?: "Something went wrong"
+            y.message = (Friendly.of(e, "Something went wrong")) + hint
+            finalText = Friendly.of(e, "Something went wrong")
         } finally {
             y.busy = false
             SpoolState.startedMs = 0L

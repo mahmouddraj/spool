@@ -243,7 +243,7 @@ internal fun SearchDialog(
                 show = withContext(Dispatchers.IO) { WebAudio.feed(url) }
                 chosen.clear()
             } catch (e: Exception) {
-                error = e.message ?: "Couldn't read that feed"
+                error = Friendly.of(e, "Couldn't read that feed")
             }
             busy = false
         }
@@ -270,7 +270,7 @@ internal fun SearchDialog(
                 }
                 searched = true
             } catch (e: Exception) {
-                error = e.message ?: "Search failed"
+                error = Friendly.of(e, "Search failed")
             }
             busy = false
         }

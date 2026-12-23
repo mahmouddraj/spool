@@ -455,7 +455,7 @@ private fun UpdateDialog() {
                             else u.error = "Allow installs from Spool, then tap Update again."
                         } catch (e: Exception) {
                             u.progress = null
-                            u.error = e.message ?: "Update failed"
+                            u.error = Friendly.of(e, "Update failed")
                         }
                     }
                 }) { Text("Update") }

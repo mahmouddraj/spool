@@ -269,7 +269,7 @@ internal fun DetailDialog(
             }
             if (isFeed) item?.let { chosen.clear(); chosen.addAll(0 until minOf(5, it.files.size)) }
         } catch (e: Exception) {
-            error = e.message ?: "Couldn't load the details"
+            error = Friendly.of(e, "Couldn't load the details")
         }
         loading = false
     }

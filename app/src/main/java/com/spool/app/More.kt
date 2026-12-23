@@ -182,3 +182,29 @@ class TrackPlayer(private val ctx: Context) {
         title = ""
     }
 }
+
+/** Turns technical exceptions into a short message with a next step. */
+object Friendly {
+    fun of(e: Throwable?, fallback: String = "Something went wrong. Try again."): String {
+        if (e == null) return fallback
+        val raw = e.message.orEmpty()
+        val m = raw.lowercase()
+        return when {
+            e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.SocketTimeoutException ||
+                "unable to resolve host" in m || "timed out" in m || "failed to connect" in m ->
+                "Can't reach the site. Check your internet connection and try again."
+            "private video" in m || "video unavailable" in m || "this video is not available" in m || "has been removed" in m ->
+                "That video is private or no longer available."
+            "unsupported url" in m -> "Spool can't read that kind of link."
+            "sign in to confirm" in m || "confirm you" in m && "bot" in m -> "YouTube asked for a sign-in. Try again later, or try a different link."
+            "no space left" in m || "enospc" in m -> "Your phone is out of storage. Free some space and try again."
+            Regex("\\b(401|403)\\b").containsMatchIn(m) && "yoto" in m || "unauthorized" in m ->
+                "Yoto needs you to log in again. Open Settings and tap Log in."
+            Regex("\\b404\\b").containsMatchIn(m) || "not found" in m -> "That link isn't available any more."
+            Regex("\\b429\\b").containsMatchIn(m) || "too many requests" in m -> "Too many requests. Wait a minute and try again."
+            Regex("\\b5\\d\\d\\b").containsMatchIn(m) -> "The site is having problems. Try again in a little while."
+            raw.isBlank() -> fallback
+            else -> raw.lineSequence().first().removePrefix("ERROR: ").replace(Regex("^\\[[a-z:]+\\]\\s*"), "").take(140)
+        }
+    }
+}

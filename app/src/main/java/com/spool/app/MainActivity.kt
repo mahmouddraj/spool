@@ -161,7 +161,7 @@ internal fun IconPickerDialog(initialQuery: String, onPicked: (String, String) -
                 onPicked(id, url)
                 withContext(Dispatchers.Main) { onDismiss() }
             } catch (e: Exception) {
-                note = e.message
+                note = Friendly.of(e)
             }
         }
     }
@@ -198,7 +198,7 @@ internal fun IconPickerDialog(initialQuery: String, onPicked: (String, String) -
                                 onPicked(id, url)
                                 withContext(Dispatchers.Main) { onDismiss() }
                             } catch (e: Exception) {
-                                note = e.message
+                                note = Friendly.of(e)
                             }
                         }
                     }, enabled = glyph.isNotBlank()) { Text("Make") }
@@ -236,7 +236,7 @@ internal fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismi
                 results = ImageCache.searchAlbums(query)
                 note = if (results.isEmpty()) "No albums found" else null
             } catch (e: Exception) {
-                note = e.message
+                note = Friendly.of(e)
             }
         }
     }
@@ -265,7 +265,7 @@ internal fun AlbumDialog(initial: String, onPicked: (ByteArray) -> Unit, onDismi
                                         onPicked(ImageCache.bytes(a.largeUrl))
                                         withContext(Dispatchers.Main) { onDismiss() }
                                     } catch (e: Exception) {
-                                        note = e.message
+                                        note = Friendly.of(e)
                                     }
                                 }
                             }.padding(4.dp),
@@ -305,7 +305,7 @@ internal fun LibraryTab(vm: MainViewModel, goToYoto: () -> Unit, goToSettings: (
                     }
                 }
             } catch (e: Exception) {
-                lib.error = e.message
+                lib.error = Friendly.of(e)
             } finally {
                 lib.loading = false
             }
@@ -567,7 +567,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
     fun commitRemove(key: String) {
         if (!pending.remove(key)) return
         Snack.scope.launch(Dispatchers.IO) {
-            runCatching { Yoto.removeChapter(appCtx, p.cardId, key) }.onFailure { err = it.message }
+            runCatching { Yoto.removeChapter(appCtx, p.cardId, key) }.onFailure { err = Friendly.of(it) }
             withContext(Dispatchers.Main) { version++; onChanged() }
         }
     }
@@ -601,7 +601,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                     if (url != null) player.toggleUrl(t.key, url, t.title) else err = "Yoto didn't give a link to play this track."
                 }
             } catch (e: Exception) {
-                err = e.message
+                err = Friendly.of(e)
             }
         }
     }
@@ -616,7 +616,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 version++
                 if (listChanged) onChanged()
             } catch (e: Exception) {
-                err = e.message
+                err = Friendly.of(e)
             } finally {
                 working = false
             }
@@ -630,7 +630,7 @@ internal fun PlaylistDialog(p: YotoPlaylist, onAdd: () -> Unit, onChanged: () ->
                 tracks = Yoto.playlistTracks(ctx, p.cardId)
                 withContext(Dispatchers.Main) { hiddenKeys.retainAll(pending) }
             } catch (e: Exception) {
-                err = e.message
+                err = Friendly.of(e)
             }
         }
     }
@@ -874,7 +874,7 @@ internal fun PickPlaylistDialog(onPick: (YotoPlaylist) -> Unit, onDismiss: () ->
     val lib = YotoLibrary
     LaunchedEffect(Unit) {
         if (lib.playlists.isEmpty()) withContext(Dispatchers.IO) {
-            try { lib.playlists = Yoto.myPlaylists(ctx) } catch (e: Exception) { lib.error = e.message }
+            try { lib.playlists = Yoto.myPlaylists(ctx) } catch (e: Exception) { lib.error = Friendly.of(e) }
         }
     }
     AlertDialog(
