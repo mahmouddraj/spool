@@ -8,6 +8,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -72,11 +75,28 @@ object ThemePrefs {
     var mode by mutableStateOf(0)
     /** Material You colours from the wallpaper (Android 12+). */
     var dynamic by mutableStateOf(true)
+    /** Accent colour used when wallpaper colours are off. */
+    var accent by mutableStateOf(0)
+    /** Pure black backgrounds in dark mode, easier on OLED screens. */
+    var black by mutableStateOf(false)
+    val ACCENTS = listOf("Indigo" to 0xFF5B54A6, "Orange" to 0xFFC9531F, "Teal" to 0xFF2F7773, "Pink" to 0xFFD14D72, "Blue" to 0xFF3B7BC4, "Green" to 0xFF4B8F57)
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("prefs", 0)
         mode = p.getInt("theme", 0)
         dynamic = p.getBoolean("dynamic", true)
+        accent = p.getInt("accent", 0)
+        black = p.getBoolean("black", false)
+    }
+
+    fun setAccent(ctx: Context, i: Int) {
+        accent = i
+        ctx.getSharedPreferences("prefs", 0).edit().putInt("accent", i).apply()
+    }
+
+    fun setBlack(ctx: Context, on: Boolean) {
+        black = on
+        ctx.getSharedPreferences("prefs", 0).edit().putBoolean("black", on).apply()
     }
 
     fun setDynamic(ctx: Context, on: Boolean) {
@@ -114,6 +134,23 @@ fun AppTheme(content: @Composable () -> Unit) {
             if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
         dark -> SpoolDarkColors
         else -> SpoolColors
+    }.let { base ->
+        // a chosen accent only applies to Spool's own colours, not the wallpaper ones
+        if (ThemePrefs.dynamic && android.os.Build.VERSION.SDK_INT >= 31 || ThemePrefs.accent == 0) base
+        else {
+            val c = Color(ThemePrefs.ACCENTS[ThemePrefs.accent.coerceIn(0, ThemePrefs.ACCENTS.lastIndex)].second)
+            base.copy(
+                primary = c, onPrimary = if (dark) Color.Black else Color.White,
+                primaryContainer = androidx.compose.ui.graphics.lerp(base.surface, c, if (dark) 0.35f else 0.18f),
+                onPrimaryContainer = if (dark) Color.White else Color.Black
+            )
+        }
+    }.let { s ->
+        if (dark && ThemePrefs.black) s.copy(
+            background = Color.Black, surface = Color.Black,
+            surfaceVariant = Color(0xFF1A1A1A), surfaceContainer = Color(0xFF0D0D0D),
+            surfaceContainerLow = Color(0xFF080808), surfaceContainerHigh = Color(0xFF141414), surfaceContainerHighest = Color(0xFF1A1A1A)
+        ) else s
     }
     MaterialTheme(colorScheme = scheme, content = content)
 }
@@ -1072,6 +1109,30 @@ private fun SettingsScreen(vm: MainViewModel, openHistory: () -> Unit) {
                     Hint("Material You colours.")
                 }
                 Switch(checked = ThemePrefs.dynamic, onCheckedChange = { ThemePrefs.setDynamic(ctx, it) })
+            }
+            if (!(ThemePrefs.dynamic && android.os.Build.VERSION.SDK_INT >= 31)) {
+                Text("Accent colour", style = MaterialTheme.typography.titleSmall)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ThemePrefs.ACCENTS.forEachIndexed { i, (name, col) ->
+                        Box(
+                            Modifier.size(40.dp).background(Color(col), CircleShape)
+                                .border(
+                                    if (ThemePrefs.accent == i) 3.dp else 1.dp,
+                                    if (ThemePrefs.accent == i) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                                    CircleShape
+                                )
+                                .semantics { contentDescription = name }
+                                .clickable { ThemePrefs.setAccent(ctx, i) }
+                        )
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("True black in dark mode")
+                    Hint("Saves battery on OLED screens.")
+                }
+                Switch(checked = ThemePrefs.black, onCheckedChange = { ThemePrefs.setBlack(ctx, it) })
             }
         }
 

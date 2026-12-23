@@ -225,6 +225,10 @@ internal fun SearchDialog(
     var show by remember { mutableStateOf<WebAudio.Item?>(null) } // a podcast's episodes
     val chosen = remember { mutableStateListOf<Int>() }
     var detail by remember { mutableStateOf<Search.Hit?>(null) }
+    var kidsOnly by remember { mutableStateOf(ctx.getSharedPreferences("prefs", 0).getBoolean("search_kids", false)) }
+    val recents = remember { mutableStateListOf<String>().also { l ->
+        ctx.getSharedPreferences("prefs", 0).getString("recent_searches", "")?.split("\n")?.filter { it.isNotBlank() }?.let { l.addAll(it) }
+    } }
 
     detail?.let { h ->
         DetailDialog(
@@ -256,6 +260,10 @@ internal fun SearchDialog(
             if (onFeed != null) { onFeed(q); onDismiss() } else openFeed(q)
             return
         }
+        recents.remove(q)
+        recents.add(0, q)
+        while (recents.size > 8) recents.removeAt(recents.size - 1)
+        ctx.getSharedPreferences("prefs", 0).edit().putString("recent_searches", recents.joinToString("\n")).apply()
         busy = true
         error = null
         scope.launch {
@@ -263,8 +271,8 @@ internal fun SearchDialog(
                 hits = withContext(Dispatchers.IO) {
                     when (mode) {
                         0 -> Search.youtube(ctx, q)
-                        1 -> Search.freeAudio(q)
-                        2 -> Search.podcasts(q)
+                        1 -> if (kidsOnly) Search.kidsAudio(q) else Search.freeAudio(q)
+                        2 -> if (kidsOnly) Search.kidsPodcasts(q) else Search.podcasts(q)
                         else -> Search.bbcEffects(q)
                     }
                 }
@@ -341,6 +349,23 @@ internal fun SearchDialog(
                         trailingIcon = { TextButton(onClick = { go() }, enabled = !busy) { Text(if (busy) "…" else "Go") } },
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (mode == 1 || mode == 2) Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            selected = kidsOnly,
+                            onClick = {
+                                kidsOnly = !kidsOnly
+                                ctx.getSharedPreferences("prefs", 0).edit().putBoolean("search_kids", kidsOnly).apply()
+                                hits = emptyList(); searched = false
+                            },
+                            label = { Text("Kids only") }
+                        )
+                    }
+                    if (!searched && query.isBlank() && recents.isNotEmpty()) {
+                        Text("Recent", style = MaterialTheme.typography.labelLarge)
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            recents.toList().forEach { r -> AssistChip(onClick = { query = r; go() }, label = { Text(r, maxLines = 1) }) }
+                        }
+                    }
                     when (mode) {
                         1 -> Hint("LibriVox audiobooks, Internet Archive audio, Wikimedia Commons and Creative Commons music from Openverse.")
                         2 -> Hint("Apple's open podcast directory. Pick a show, then choose its episodes.")
