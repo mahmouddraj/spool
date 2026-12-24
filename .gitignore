@@ -2,4 +2,14 @@
 build/
 local.properties
 .idea/
+.kotlin/
+captures/
+.DS_Store
+
+# Never commit signing keys or built apps
+*.keystore
+*.jks
+*.p12
+*.apk
+*.aab
 app/release.keystore

@@ -7,9 +7,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,12 +30,13 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > app/release.keystore
-            echo "Using the private signing key"
-          else
-            echo "No signing secret set; using the shared fallback key"
+          # A build signed with any other key could not update installed copies, so stop instead of publishing one
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::SIGNING_KEYSTORE_BASE64 is not set. Refusing to publish a build signed with the wrong key."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > app/release.keystore
+          echo "Using the private signing key"
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon
       - name: Build debug APK
@@ -41,6 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Spool-debug-apk
+          retention-days: 7
           path: app/build/outputs/apk/debug/app-debug.apk
       - name: Build the optional shrunk APK (an experiment, never published as an update)
         continue-on-error: true
@@ -52,6 +59,7 @@ jobs:
         if: always()
         with:
           name: Spool-shrunk-apk
+          retention-days: 7
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: ignore
       - name: Publish release (the app checks this for updates)
